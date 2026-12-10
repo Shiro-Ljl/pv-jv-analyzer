@@ -20,20 +20,30 @@
 
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
 
-  function pearson(xs, ys) {
+  function pearsonResult(xs, ys) {
     var n = xs.length;
-    if (n < 3) return null;
-    var mx = 0, my = 0;
-    for (var i = 0; i < n; i++) { mx += xs[i]; my += ys[i]; }
+    if (n < 3) return { r: null, status: 'insufficient' };
+    // 先以首值平移，避免常量数组的累加均值产生虚假方差。
+    var ox = xs[0], oy = ys[0], mx = 0, my = 0;
+    for (var i = 0; i < n; i++) { mx += xs[i] - ox; my += ys[i] - oy; }
     mx /= n; my /= n;
-    var num = 0, dx = 0, dy = 0;
+    var sx = 0, sy = 0;
     for (var j = 0; j < n; j++) {
-      var xd = xs[j] - mx, yd = ys[j] - my;
+      sx = Math.max(sx, Math.abs((xs[j] - ox) - mx));
+      sy = Math.max(sy, Math.abs((ys[j] - oy) - my));
+    }
+    if (sx === 0 || sy === 0) return { r: null, status: 'constant' };
+    var num = 0, dx = 0, dy = 0;
+    for (var k = 0; k < n; k++) {
+      var xd = ((xs[k] - ox) - mx) / sx, yd = ((ys[k] - oy) - my) / sy;
       num += xd * yd; dx += xd * xd; dy += yd * yd;
     }
-    if (dx === 0 || dy === 0) return null;
-    return num / Math.sqrt(dx * dy);
+    // 接近浮点精度的非零变化不作为可解释的相关检验。
+    if (sx * Math.sqrt(dx) < 1e-13 * Math.abs(ox + mx) || sy * Math.sqrt(dy) < 1e-13 * Math.abs(oy + my)) return { r: null, status: 'near-constant' };
+    var r = num / Math.sqrt(dx) / Math.sqrt(dy);
+    return isNum(r) ? { r: Math.max(-1, Math.min(1, r)), status: 'ok' } : { r: null, status: 'undefined' };
   }
+  function pearson(xs, ys) { return pearsonResult(xs, ys).r; }
 
   /* -------- 学生 t 分布双尾 p（不完全 Beta 连分数，Lentz） -------- */
   function betaContinuedFraction(a, b, x) {
@@ -67,18 +77,19 @@
     var bt = Math.exp(gammaLn(a + b) - gammaLn(a) - gammaLn(b) + a * Math.log(x) + b * Math.log(1 - x));
     return x < (a + 1) / (a + b + 2) ? bt * betaContinuedFraction(a, b, x) / a : 1 - bt * betaContinuedFraction(b, a, 1 - x) / b;
   }
-  function tCdf(t, df) { return 1 - 0.5 * incompleteBeta(df / 2, 0.5, df / (df + t * t)); }
   function correlP(r, n) {
-    if (!isNum(r) || n < 4) return 1;
-    var t = r * Math.sqrt((n - 2) / (1 - r * r));
-    return 2 * (1 - tCdf(Math.abs(t), n - 2));
+    if (!isNum(r) || n < 3 || Math.abs(r) > 1) return null;
+    if (Math.abs(r) === 1) return 0;
+    // 双尾 t 检验直接用不完全 Beta，避免 1-CDF 的消减误差。
+    var p = incompleteBeta((n - 2) / 2, 0.5, Math.max(0, 1 - r * r));
+    return isNum(p) ? Math.max(0, Math.min(1, p)) : null;
   }
-  function stars(p) { return p < 0.001 ? '***' : p < 0.01 ? '**' : p < 0.05 ? '*' : ''; }
+  function stars(p) { return !isNum(p) ? '' : p < 0.001 ? '***' : p < 0.01 ? '**' : p < 0.05 ? '*' : ''; }
 
   /** 每器件一行参数（devIdx 为条件内序号，供散点 tooltip 定位）。缺失参数留 NaN。
    *  mode（t8）：n/J₀ 取数口径 —— 'avg'（默认，正反扫平均主值）| 'rev'（反扫）| 'fwd'（正扫）。
    *  单扫器件在非对应口径下对应方向为 NaN → 不参与该口径相关（合理）。 */
-  function rowForDevice(cond, d, idx, mode) {
+  function rowForDevice(cond, d, idx, mode, opts) {
     var P = global.JVParser, Fit = global.JVFit;
     function dp(k) {
       return P && P.deviceParam ? P.deviceParam(d, k) : NaN;
@@ -88,28 +99,29 @@
       rs: d.rs, rsh: d.rsh, n: NaN, j0: NaN,
       condName: cond.displayName || cond.name, devIdx: idx + 1
     };
-    if (Fit && d.rev && d.rev.points && d.rev.points.length) {
-      var f = Fit.fitDevice(d);
+    if (Fit && Fit.fitDevice) {
+      var f = Fit.fitDevice(d, opts);
       if (f) {
         var nv, j0v;
         if (mode === 'rev') { nv = f.n_rev; j0v = f.J0_rev; }
         else if (mode === 'fwd') { nv = f.n_fwd; j0v = f.J0_fwd; }
         else { nv = f.n; j0v = f.J0; }
         if (isNum(nv) && isNum(j0v) && j0v > 0) { r.n = nv; r.j0 = Math.log10(j0v); }
+        r.fitGrade = mode === 'rev' ? f.grade_rev : mode === 'fwd' ? f.grade_fwd : f.grade;
       }
     }
     return r;
   }
 
   /** 全部行（可过滤已勾选条件由调用方传 conditions）。返回 {rows, params}。
-   *  opts={mode:'avg'|'rev'|'fwd'}（t8 口径切换）。 */
+   *  opts={mode:'avg'|'rev'|'fwd', temperatureK, rsCorrect}；未显式指定的拟合设置与诊断共用。 */
   function buildRows(conditions, opts) {
     var mode = (opts && opts.mode) || 'avg';
     var rows = [];
     (conditions || []).forEach(function (c) {
       (c.devices || []).forEach(function (d, idx) {
         if (d.excluded) return; // V2 修正：被排除器件不入分析（设备序号保持原始，便于回查）
-        rows.push(rowForDevice(c, d, idx, mode));
+        rows.push(rowForDevice(c, d, idx, mode, opts));
       });
     });
     return { rows: rows, params: PARAMS };
@@ -121,9 +133,9 @@
     rows.forEach(function (r) {
       if (isNum(r[keyA]) && isNum(r[keyB])) { xs.push(r[keyA]); ys.push(r[keyB]); }
     });
-    var n = xs.length, r = n >= 3 ? pearson(xs, ys) : null;
-    var p = isNum(r) && r != null ? correlP(r, n) : 1;
-    return { x: xs, y: ys, n: n, r: r, p: p, star: isNum(r) ? stars(p) : '' };
+    var n = xs.length, result = pearsonResult(xs, ys), r = result.r;
+    var p = isNum(r) ? correlP(r, n) : null;
+    return { x: xs, y: ys, n: n, r: r, p: p, star: stars(p), status: result.status, smallSample: n >= 3 && n < 8 };
   }
 
   /** 全矩阵：matrix[i][j]（PARAMS 索引）→ pair 结果 */
@@ -154,37 +166,19 @@
     var ND = { pce: 0, voc: 1, jsc: 2, ff: 3, rs: 4, rsh: 5, n: 6, j0: 7 };
     var N = rows.length;
     function cell(a, b) { return m[ND[a]][ND[b]]; }
-    function sig(c) { return c && c.p < 0.05 && c.n >= 8 && c.r != null; }
+    function sig(c) { return c && isNum(c.p) && c.p < 0.05 && c.n >= 8 && isNum(c.r); }
 
-    // 1) PCE 主驱动：PCE 行最强显著非对角
+    // 1) PCE 行最强显著非对角关联（不据此作因果归因）
     var best = null;
     ['voc', 'jsc', 'ff', 'rs', 'rsh', 'n', 'j0'].forEach(function (k) {
       var c = cell('pce', k);
       if (sig(c) && (!best || Math.abs(c.r) > Math.abs(best.r))) best = { k: k, c: c, r: c.r };
     });
     if (best) {
-      var drive = {
-        jsc: '短路电流 Jsc 决定（偏光吸收 / 膜厚）',
-        ff: '填充因子 FF 决定（偏接触 / 复合 / 串联损耗）',
-        voc: '开路电压 Voc 决定（偏钝化 / 能级 / 复合）',
-        rs: '串联电阻 Rs 决定（偏电极 / 接触损耗，属工艺问题）',
-        n: '理想因子 n 决定（偏体/界面缺陷复合）',
-        j0: '复合强度 J₀ 决定（Voc 损耗，偏钝化/界面缺陷）',
-        rsh: '并联电阻 Rsh 决定（偏漏电 / 针孔）'
-      }[best.k];
-      var driveEn = {
-        jsc: 'short-circuit current Jsc (optical absorption / film thickness)',
-        ff: 'fill factor FF (contact / recombination / series loss)',
-        voc: 'open-circuit voltage Voc (passivation / energetics / recombination)',
-        rs: 'series resistance Rs (electrode / contact loss — process issue)',
-        n: 'ideality factor n (bulk / interface defect recombination)',
-        j0: 'recombination strength J₀ (Voc loss, passivation / interface defects)',
-        rsh: 'shunt resistance Rsh (leakage / pinholes)'
-      }[best.k]; // P-1 修复：textEn 此前引用未定义的 driveEn，对象构造即抛 ReferenceError（中英文态皆崩，best 非空必现，2f2cc29 引入）
       con.push({
         level: (best.k === 'n' || best.k === 'j0' || best.k === 'rs' || best.k === 'rsh') ? 'warn' : 'info',
-        text: 'PCE 与【' + PARAMS[ND[best.k]].label + '】相关性最强（r=' + best.c.r.toFixed(2) + (best.c.p < 0.001 ? '***' : '**') + '）→ 本批器件性能差异主要由 ' + drive + '。',
-        textEn: 'PCE most strongly correlates with ' + PARAMS[ND[best.k]].label + ' (r=' + best.c.r.toFixed(2) + (best.c.p < 0.001 ? '***' : '**') + ') → the batch spread is mainly ' + driveEn + '.'
+        text: 'PCE 与【' + PARAMS[ND[best.k]].label + '】相关性最强（r=' + best.c.r.toFixed(2) + stars(best.c.p) + '，p=' + best.c.p.toExponential(2) + '，成对 n=' + best.c.n + '）；这是当前所选样本的线性关联，不能单独确定性能差异的原因。',
+        textEn: 'PCE most strongly correlates with ' + PARAMS[ND[best.k]].label + ' (r=' + best.c.r.toFixed(2) + stars(best.c.p) + ', p=' + best.c.p.toExponential(2) + ', paired n=' + best.c.n + '); this linear association in the selected sample does not establish the cause of the performance spread.'
       });
     }
 
@@ -195,8 +189,8 @@
       textEn: 'FF strongly anti-correlates with log₁₀(J₀) (r=' + ffJ0.r.toFixed(2) + ') → weaker recombination, higher FF; FF is a sensitive window into recombination strength.' });
     }
     if (sig(nJ0) && nJ0.r > 0.6) {
-      con.push({ level: 'info', text: 'n 与 log₁₀(J₀) 强正相关（r=' + nJ0.r.toFixed(2) + '）→ 两项自洽（同源于复合机制），可信度高。',
-      textEn: 'n strongly correlates with log₁₀(J₀) (r=' + nJ0.r.toFixed(2) + ') → the two are self-consistent (same recombination mechanism), high confidence.' });
+      con.push({ level: 'info', text: 'n 与 log₁₀(J₀) 强正相关（r=' + nJ0.r.toFixed(2) + '）；两者来自同一次拟合，斜率和截距误差存在协方差，不能据此独立提高复合机理判断的可信度。',
+      textEn: 'n strongly correlates with log₁₀(J₀) (r=' + nJ0.r.toFixed(2) + '); they share one fit, with covariance between slope and intercept errors, so this is not independent evidence for a recombination mechanism.' });
     }
     if (sig(prs) && prs.r < -0.3) {
       con.push({ level: 'warn', text: 'PCE 与 Rs 显著负相关（r=' + prs.r.toFixed(2) + '）→ 串联损耗正在拖累部分器件，应优先排查电极/接触层。', textEn: 'PCE significantly anti-correlates with Rs (r=' + prs.r.toFixed(2) + ') → series-resistance loss is dragging some devices; check electrode / contact layers first.' });
@@ -211,7 +205,9 @@
       if (span > 2) con.push({ level: 'warn', text: 'PCE 的 IQR 跨度较大（约 ' + span.toFixed(1) + ' 个百分点，' + N + ' 台）→ 批次均匀性一般，建议先看离散大的条件是否来自同一工艺异常。', textEn: 'PCE IQR is wide (~' + span.toFixed(1) + ' points, ' + N + ' devices) → batch uniformity moderate; check whether the high-scatter conditions come from one process anomaly.' });
       else con.push({ level: 'info', text: 'PCE 分布较集中（IQR ≈ ' + span.toFixed(1) + '，' + N + ' 台）→ 批次均匀性较好。', textEn: 'PCE distribution concentrated (IQR ≈ ' + span.toFixed(1) + ', ' + N + ' devices) → good batch uniformity.' });
     }
-    if (!con.length) con.push({ level: 'info', text: '未发现强且显著的参数关联（p<0.05），可能样本量不足或参数间本就独立——可增大样本后再看。', textEn: 'No strong, significant parameter association found (p<0.05) — possibly too few samples or genuinely independent parameters; consider a larger sample.' });
+    var lowQuality = rows.filter(function (r) { return r.fitGrade === 'C'; }).length;
+    if (lowQuality) con.push({ level: 'info', text: '当前统计保留全部可用拟合，其中 C 级 ' + lowQuality + ' 台；涉及 n/J₀ 的相关仅作趋势，需结合拟合质量复核。', textEn: 'All available fits are retained, including ' + lowQuality + ' grade-C devices; n/J₀ correlations are trends requiring fit-quality review.' });
+    if (!con.length) con.push({ level: 'info', text: '未发现强且显著的参数关联（p<0.05）；常量/近常量或成对有效样本不足的参数不做检验。', textEn: 'No strong, significant parameter association found (p<0.05); constant/near-constant inputs and insufficient valid pairs are not tested.' });
     return con;
   }
 

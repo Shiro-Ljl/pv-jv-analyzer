@@ -14,18 +14,36 @@
 
   function $(id) { return document.getElementById(id); }
 
-  /* ---------- 文件标签栏（M6 多文件） ---------- */
-  function renderFileTabs(files, currentIndex, onClick) {
+  /* ---------- 文件标签栏（M6 多文件 + × 关闭按钮） ---------- */
+  function renderFileTabs(files, currentIndex, onClick, onClose) {
     var wrap = $('file-tabs');
     if (!wrap) return;
     wrap.innerHTML = '';
     if (!files || files.length === 0) return;
+    var closeTip = (typeof I18N !== 'undefined') ? I18N.t('file.closeTab') : '关闭此文件';
     files.forEach(function (f, i) {
-      var tab = document.createElement('button');
+      var tab = document.createElement('div');
       tab.className = 'file-tab' + (i === currentIndex ? ' active' : '');
-      tab.textContent = f.name;
-      tab.type = 'button';
-      tab.addEventListener('click', function () { if (onClick) onClick(i); });
+      var nameBtn = document.createElement('button');
+      nameBtn.type = 'button';
+      nameBtn.className = 'file-tab-name';
+      nameBtn.textContent = f.name;
+      nameBtn.title = f.name;
+      nameBtn.addEventListener('click', function () { if (onClick) onClick(i); });
+      tab.appendChild(nameBtn);
+      if (onClose) {
+        var closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'file-tab-close';
+        closeBtn.textContent = '×';
+        closeBtn.title = closeTip;
+        closeBtn.setAttribute('aria-label', closeTip + ': ' + f.name);
+        closeBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          onClose(i);
+        });
+        tab.appendChild(closeBtn);
+      }
       wrap.appendChild(tab);
     });
   }
@@ -76,7 +94,7 @@
     var list = $('cond-list');
     if (!list) return;
     list.innerHTML = '';
-    var ordered = orderConditions(data, prefs);
+    var ordered = orderConditions(data, prefs, callbacks.order);
     ordered.forEach(function (cond, orderIdx) {
       // 确保偏好对象真实存在于 prefs（不能只用临时对象，否则勾选状态丢失）
       var key = cond.name.toLowerCase();
@@ -131,14 +149,14 @@
         // 键盘备选：↑/↓ 移动该条件一位（无障碍 + 拖拽失效兜底）
         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
         e.preventDefault();
-        var order = (prefs.__order || data.conditions.map(function (c) { return c.name.toLowerCase(); }));
+        var order = callbacks.order && callbacks.order.length ? callbacks.order.slice() : data.conditions.map(function (c) { return c.name.toLowerCase(); });
         var idx2 = order.indexOf(cond.name.toLowerCase());
         if (idx2 < 0) return;
         var target = e.key === 'ArrowUp' ? idx2 - 1 : idx2 + 1;
         if (target < 0 || target >= order.length) return;
         order.splice(idx2, 1);
         order.splice(target, 0, cond.name.toLowerCase());
-        prefs.__order = order;
+        if (callbacks.onOrderChange) callbacks.onOrderChange(order);
         if (callbacks.onChange) callbacks.onChange();
       });
       // 拖拽目标行高亮与投放（第二十三批：改由 list 统一监听，见函数末尾 list 级 dragover/drop）
@@ -262,7 +280,7 @@
       if (insertAt > order.length) insertAt = order.length;
       if (insertAt === from) return; // 位置未变
       order.splice(insertAt, 0, draggedName);
-      prefs.__order = order;
+      if (callbacks.onOrderChange) callbacks.onOrderChange(order);
       if (callbacks.onChange) callbacks.onChange();
     });
 
@@ -270,9 +288,9 @@
   }
 
   /** 首个条件排最前，其余按原始顺序 */
-  function orderConditions(data, prefs) {
+  function orderConditions(data, prefs, order) {
     // 第十八批：prefs.__order 保存拖拽顺序（不在 saved 中的按原始顺序追加尾部，稳定排序）
-    var saved = prefs.__order || [];
+    var saved = Array.isArray(order) ? order : [];
     var all = data.conditions.slice();
     all.sort(function (a, b) {
       var ia = saved.indexOf(a.name.toLowerCase());

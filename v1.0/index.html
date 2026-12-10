@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>钙钛矿太阳能电池 JV 数据分析工具 v1.1.1</title>
+  <title>钙钛矿太阳能电池 JV 数据分析工具 v1.2</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
   <!-- S0 顶部工具栏 -->
   <header id="toolbar" class="toolbar">
     <div class="toolbar-left">
-      <span class="app-title"><span data-i18n="toolbar.title">JV 数据分析工具</span><span class="app-version">v1.1.1</span></span>
+      <span class="app-title"><span data-i18n="toolbar.title">JV 数据分析工具</span><span class="app-version">v1.2</span></span>
       <button id="btn-open" class="btn btn-primary" type="button" title="选择 CSV/TXT 文件（可多选）" data-i18n="toolbar.addFiles" data-i18n-title="toolbar.addFilesTitle">＋ 添加文件</button>
       <input type="file" id="file-input" multiple accept=".csv,.txt" hidden>
       <span class="drop-hint" title="把 CSV / TXT 拖到这里（可追加多个文件）" data-i18n="toolbar.dropHint" data-i18n-title="toolbar.dropHint">拖入 CSV / TXT</span>
@@ -27,8 +27,13 @@
       <button id="btn-equiv-analysis" class="btn" type="button" title="表观参数与迟滞诊断：4 张参数分布图（Rs/Rsh/n/J₀）+ 逐条件参考性诊断（表观参数，工程筛选用）" data-i18n="toolbar.equiv" data-i18n-title="toolbar.equivTitle">⚡ 表观诊断</button>
       <button id="btn-corr-analysis" class="btn" type="button" title="参数相关性分析：8×8 相关性矩阵热图 + 点击格联动散点（含拟合线）" data-i18n="toolbar.corr" data-i18n-title="toolbar.corrTitle">🔗 相关性</button>
       <button id="btn-name-groups" class="btn" type="button" title="名字分组：块编辑器——点击名字积木分配角色（条件/通道/方向），即时预览" data-i18n="toolbar.nameGroups" data-i18n-title="toolbar.nameGroupsTitle">🧩 分组</button>
-      <button id="btn-export-pdf" class="btn" type="button" title="导出 PDF：标题 + 汇总表 + 合并图 + 各条件详情表（window.print 另存为 PDF）" data-i18n="toolbar.exportPdf" data-i18n-title="toolbar.exportPdfTitle">⤓ PDF</button>
-      <button id="btn-export-html" class="btn" type="button" title="导出当前数据+格式+状态为单文件 HTML，双击即看（请使用发布版单文件）" data-i18n="toolbar.exportHtml" data-i18n-title="toolbar.exportHtmlTitle">⤓ HTML</button>
+      <div class="toolbar-dropdown">
+        <button id="btn-export-menu" class="btn" type="button" aria-expanded="false" title="导出 PDF 报告或自包含离线 HTML 存档" data-i18n="toolbar.export" data-i18n-title="toolbar.exportTitle">⤓ 导出 ▾</button>
+        <div id="export-menu" class="toolbar-menu" hidden>
+          <button id="btn-export-pdf" class="btn toolbar-menu-item" type="button" title="导出 PDF：标题 + 汇总表 + 合并图 + 各条件详情表（window.print 另存为 PDF）" data-i18n="toolbar.exportPdf" data-i18n-title="toolbar.exportPdfTitle">⤓ PDF</button>
+          <button id="btn-export-html" class="btn toolbar-menu-item" type="button" title="导出当前数据+格式+状态为单文件 HTML，双击即看（请使用发布版单文件）" data-i18n="toolbar.exportHtml" data-i18n-title="toolbar.exportHtmlTitle">⤓ HTML</button>
+        </div>
+      </div>
       <div id="parse-summary" class="parse-summary" title="解析状态摘要" data-i18n-title="cond.parseSummary"></div>
     </div>
   </header>
@@ -240,6 +245,7 @@
         <div id="style-console" class="style-console"></div>
         <div class="style-preview-wrap">
           <div id="style-preview" class="style-preview"></div>
+          <div id="style-preview-meta" class="style-preview-meta"></div>
           <div class="style-preview-actions">
             <button id="style-copy" class="btn btn-sm" type="button" data-i18n="style.copy">⧉ 复制图片</button>
             <button id="style-svg" class="btn btn-sm" type="button" data-i18n="style.downloadSvg">⤓ 下载矢量图</button>
@@ -344,6 +350,10 @@
   <script src="js/help_content.js"></script>
   <script src="js/analysis.js"></script>
   <script src="js/corr.js"></script>
+  <script src="js/grouping_ui.js"></script>
+  <script src="js/export_pdf.js"></script>
+  <script src="js/export_html.js"></script>
+  <script src="js/style_editor.js"></script>
   <script src="js/main.js"></script>
   <script src="js/equiv_ui.js"></script>
   <script src="js/corr_ui.js"></script>

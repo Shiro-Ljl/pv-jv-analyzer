@@ -11,7 +11,7 @@
   var DICT = {
     /* ===== 工具栏 ===== */
     'toolbar.title': { zh: 'JV 数据分析工具', en: 'JV Data Analyzer' },
-    'doc.title': { zh: '钙钛矿太阳能电池 JV 数据分析工具 v1.1.1', en: 'Perovskite Solar Cell JV Data Analyzer v1.1.1' }, // t109：标签页标题（zh 侧与 index.html <title> 原文逐字一致）
+    'doc.title': { zh: '钙钛矿太阳能电池 JV 数据分析工具 v1.2', en: 'Perovskite Solar Cell JV Data Analyzer v1.2' }, // t109：标签页标题（zh 侧与 index.html <title> 原文逐字一致）
     'toolbar.addFiles': { zh: '＋ 添加文件', en: '+ Add Files' },
     'toolbar.addFilesTitle': { zh: '选择 CSV/TXT 文件（可多选）', en: 'Select CSV/TXT files (multiple allowed)' },
     'toolbar.dropHint': { zh: '拖入 CSV / TXT', en: 'Drop CSV / TXT' }, // t109：精简（title 提示详细说明）
@@ -19,7 +19,10 @@
     'toolbar.equivTitle': { zh: '表观参数与迟滞诊断：4 张参数分布图（Rs/Rsh/n/J₀）+ 逐条件参考性诊断（表观参数，工程筛选用）', en: 'Apparent parameter & hysteresis diagnostics: 4 distribution charts (Rs/Rsh/n/J₀) + per-condition screening notes' },
     'toolbar.corr': { zh: '🔗 相关性', en: '🔗 Corr.' }, // t109：紧凑
     'toolbar.corrTitle': { zh: '参数相关性分析：8×8 相关性矩阵热图 + 点击格联动散点（含拟合线）', en: 'Parameter correlation: 8×8 matrix heatmap + click-through scatter (with fit line)' },
+    'toolbar.export': { zh: '⤓ 导出 ▾', en: '⤓ Export ▾' },
+    'toolbar.exportTitle': { zh: '导出 PDF 报告或自包含离线 HTML 存档', en: 'Export PDF report or self-contained HTML archive' },
     'toolbar.exportPdf': { zh: '⤓ PDF', en: '⤓ PDF' }, // t109：紧凑
+    'file.closeTab': { zh: '关闭此文件', en: 'Close this file' },
     'toolbar.nameGroups': { zh: '🧩 分组', en: '🧩 Groups' }, // t109：紧凑
     'toolbar.nameGroupsTitle': { zh: '条件分组：按名字归组（自动分组/手动画板框选），同条件多次测量合并统计', en: 'Condition grouping: group by name (auto or manual board), repeated runs of one condition are merged' },
     'nameBlocks.summary': { zh: '个名字归为', en: 'names grouped into' },
@@ -120,8 +123,13 @@
     /* ===== 汇总 / 详情区 ===== */
     'summary.title': { zh: '汇总与图表', en: 'Summary & Charts' },
     'summary.tableTitle': { zh: '各条件最高值与平均值汇总', en: 'Per-condition max & average summary' },
+    'summary.copyBrief': { zh: '⧉ 复制简表', en: '⧉ Copy Summary' },
+    'summary.copyBriefTitle': { zh: '按纵列仅复制数据行（条件 / 最高效率 / 平均效率，保留 2 位小数无 %），可直接粘贴进 PPT 模板表格', en: 'Copy data rows only (Condition / Best PCE / Avg PCE, 2 decimals, no %) for pasting directly into PPT table templates' },
     'summary.charts': { zh: '图表', en: 'Charts' },
     'detail.title': { zh: '各条件详情表（反扫参数 + HI）', en: 'Per-condition details (reverse-scan params + HI)' },
+    'axis.lockedY': { zh: 'Y 轴已锁定', en: 'Y locked' },
+    'axis.locked': { zh: '坐标轴已锁定', en: 'Axes locked' },
+    'axis.unlockTitle': { zh: '点击解除手动范围锁定，恢复自动坐标范围', en: 'Click to clear manual range and restore automatic axis bounds' },
 
     /* ===== 空状态 ===== */
     'empty.dropCsv': { zh: '把 CSV / TXT 拖到这里，或点击「添加文件」', en: 'Drag CSV / TXT here, or click "Add Files"' },
@@ -231,10 +239,13 @@
     'st.xOffset': { zh: 'X 标签偏移', en: 'X label offset' },
     'st.groupAxis': { zh: '坐标轴', en: 'Axes' },
     'st.groupLayout': { zh: '布局', en: 'Layout' },
-    'st.gutter': { zh: '中缝(百分比)', en: 'Gutter (%)' },
+    'st.gutter': { zh: '中缝间距', en: 'Column gap' },
     'st.vgap': { zh: '行距', en: 'Row gap' },
+    'st.padLeft': { zh: '左留白', en: 'Left padding' },
     'st.padTop': { zh: '上留白', en: 'Top padding' },
-    'st.padBottom': { zh: '下留白基数', en: 'Bottom padding base' },
+    'st.padBottom': { zh: '下留白', en: 'Bottom padding' },
+    'st.autoFitLayout': { zh: '✨ 自动适配边距', en: '✨ Auto-fit margins' },
+    'st.autoFitLayoutTitle': { zh: '按当前字号、标签旋转和偏移一次性计算安全留白（之后保持独立不联动）', en: 'Compute safe margins once for current font sizes, rotation, and offset (stays decoupled afterward)' },
     'st.palette': { zh: '调色板', en: 'Palette' },
     /* 坐标轴/布局/JV 词条 */
     'st.axisYPos': { zh: 'Y 标题位置', en: 'Y title position' },
@@ -244,8 +255,9 @@
     'st.layoutSingle': { zh: '布局 · 单图', en: 'Layout · single' },
     'st.padTop2': { zh: '上留白', en: 'Top padding' },
     'st.padRight': { zh: '右留白', en: 'Right padding' },
-    'st.padBottom2': { zh: '下留白基数', en: 'Bottom padding base' },
+    'st.padBottom2': { zh: '下留白', en: 'Bottom padding' },
     'st.layoutJv': { zh: '布局 · JV', en: 'Layout · JV' },
+    'st.layoutJvOverlay': { zh: '布局 · JV 叠加', en: 'Layout · JV overlay' },
     'st.jvPlotW': { zh: 'JV 绘图区宽', en: 'JV plot width' },
     'st.layoutComb': { zh: '布局 · 合并图', en: 'Layout · combined' },
     'st.vgap2': { zh: '行距', en: 'Row gap' },
@@ -270,6 +282,7 @@
     ['请先加载数据并勾选条件', 'Please load data and select conditions first'],
     ['请填写标题', 'Please enter a title'],
     ['表格已复制，可直接粘贴到 Excel', 'Table copied — paste into Excel directly'],
+    ['简表已复制（条件 / 最高效率 / 平均效率），可直接粘贴到 PPT 表格', 'Summary rows copied (Condition / Best PCE / Avg PCE) — paste directly into your PPT table'],
     ['请输入合并后的条件名', 'Please enter a merged condition name'],
     ['已合并为「', 'Merged as "'],
     ['已拆分「', 'Split "'],

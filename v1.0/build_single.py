@@ -2,7 +2,7 @@
 """单文件打包脚本（实施规格书第 12 章）
 
 把 index.html + style.css + lib/echarts.min.js + js/*.js 内联为单个 HTML，
-产物离线可用（无任何外部引用），输出为「JV Data Analysis Tool v1.1.1.html」。
+产物离线可用（无任何外部引用），输出为「JV Data Analysis Tool v1.2.html」。
 用法：python build_single.py [--e2e]   （--e2e 时注入测试数据供 headless 验收，产物带调试 div）
 """
 import sys, re
@@ -13,9 +13,16 @@ def main():
     html = open('index.html', encoding='utf-8').read()
     css = open('style.css', encoding='utf-8').read()
     echarts = open('lib/echarts.min.js', encoding='utf-8').read()
-    scripts = []
     # i18n.js 必须先于 parser（其余按依赖顺序）
-    for f in ['js/i18n.js', 'js/parser.js', 'js/tables.js', 'js/charts.js', 'js/ui.js', 'js/fit.js', 'js/help_content.js', 'js/analysis.js', 'js/corr.js', 'js/main.js', 'js/equiv_ui.js', 'js/corr_ui.js']:
+    JS_FILES = [
+        'js/i18n.js', 'js/parser.js', 'js/tables.js', 'js/charts.js',
+        'js/ui.js', 'js/fit.js', 'js/help_content.js', 'js/analysis.js',
+        'js/corr.js', 'js/grouping_ui.js', 'js/export_pdf.js',
+        'js/export_html.js', 'js/style_editor.js', 'js/main.js',
+        'js/equiv_ui.js', 'js/corr_ui.js'
+    ]
+    scripts = []
+    for f in JS_FILES:
         scripts.append(open(f, encoding='utf-8').read())
 
     # 1. style.css → <style>
@@ -25,7 +32,7 @@ def main():
     html = html.replace('<script src="lib/echarts.min.js"></script>',
                         '<script>\n' + echarts + '\n</script>')
     # 3. js/*.js 按依赖顺序内联
-    for i, f in enumerate(['js/i18n.js', 'js/parser.js', 'js/tables.js', 'js/charts.js', 'js/ui.js', 'js/fit.js', 'js/help_content.js', 'js/analysis.js', 'js/corr.js', 'js/main.js', 'js/equiv_ui.js', 'js/corr_ui.js']):
+    for i, f in enumerate(JS_FILES):
         html = html.replace('<script src="' + f + '"></script>',
                             '<script>\n' + scripts[i] + '\n</script>')
 
@@ -77,7 +84,7 @@ window.addEventListener('DOMContentLoaded', function () {
         idx = html.rfind('</body>')
         html = html[:idx] + test_script + html[idx:]
 
-    out_name = 'tmp/e2e_built.html' if e2e else 'JV Data Analysis Tool v1.1.1.html'
+    out_name = 'tmp/e2e_built.html' if e2e else 'JV Data Analysis Tool v1.2.html'
     open(out_name, 'w', encoding='utf-8').write(html)
     print('已生成', out_name, '（', len(html), '字符 /', len(html.encode('utf-8')), '字节）')
 

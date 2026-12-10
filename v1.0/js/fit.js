@@ -14,6 +14,33 @@
 
   var KTQ = 0.02585; // 300K 热电压（n·kT/q）
   function ktqAt(K) { return KTQ * (K / 300); } // t9：测试温度可配置（P2-3）
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
+
+  // 温度/Rs 的唯一配置入口；UI、诊断和相关性共用原有存储键。
+  var DEFAULT_FIT_OPTIONS = { temperatureK: 300, rsCorrect: false };
+  function getDefaultOptions() { return { temperatureK: DEFAULT_FIT_OPTIONS.temperatureK, rsCorrect: DEFAULT_FIT_OPTIONS.rsCorrect }; }
+  var fitOptions = getDefaultOptions();
+  try {
+    var storedTemp = Number(global.localStorage.getItem('jv-equiv-temp-k'));
+    if (storedTemp >= 200 && storedTemp <= 400) fitOptions.temperatureK = storedTemp;
+    fitOptions.rsCorrect = global.localStorage.getItem('jv-equiv-rs-correct') === '1';
+  } catch (e) { /* 无存储时保留会话内配置 */ }
+  function getOptions(overrides) {
+    var out = { temperatureK: fitOptions.temperatureK, rsCorrect: fitOptions.rsCorrect };
+    if (overrides && typeof overrides === 'object') {
+      if (typeof overrides.temperatureK === 'number' && isFinite(overrides.temperatureK) && overrides.temperatureK >= 200 && overrides.temperatureK <= 400) out.temperatureK = overrides.temperatureK;
+      if (typeof overrides.rsCorrect === 'boolean') out.rsCorrect = overrides.rsCorrect;
+    }
+    return out;
+  }
+  function setOptions(options) {
+    fitOptions = getOptions(options);
+    try {
+      global.localStorage.setItem('jv-equiv-temp-k', String(fitOptions.temperatureK));
+      global.localStorage.setItem('jv-equiv-rs-correct', fitOptions.rsCorrect ? '1' : '0');
+    } catch (e) { /* 会话内配置仍有效 */ }
+    return getOptions();
+  }
 
   function linfit(xs, ys) {
     var n = xs.length, mx = 0, my = 0;
@@ -103,10 +130,10 @@
   }
 
   /** 质量分级（t10 二次审阅 P1-1）：A=可信（可参与条件统计）/ B=参考（显示但可降权）/ C=仅趋势（灰显或 N/A）。
-   *  判定基于主方向的 N、ΔV、CI 宽度与窗口稳定性；阈值为例示值，需按仪器标定。 */
+   *  每个参与汇总的方向独立判定，汇总取较差等级；阈值为例示值，需按仪器标定。 */
   function gradeFor(f) {
     if (!f) return 'C';
-    var nRel = isFinite(f.se) && f.se > 0 && isFinite(f.n) ? Math.abs(f.se) * f.n * f.n * 0.02585 / f.n : 0; // SE(n)/n ≈ SE(b)·n·kTq
+    var nRel = isFinite(f.se) && f.se > 0 && isFinite(f.n) ? Math.abs(f.se) * f.n * ktqAt(f.temperatureK || 300) : 0; // SE(n)/n ≈ SE(b)·n·kTq
     var ciNarrow = nRel < 0.15;
     var windowStable = f.windowDeltaN == null || f.windowDeltaN <= 0.20;
     if (f.N >= 6 && f.dV >= 0.08 && f.r2 >= 0.99 && ciNarrow && windowStable) return 'A';
@@ -121,44 +148,58 @@
    *    dir, r2, points, N, dV, se, Jsc, Rs, Rsh, rsCorrect, temperatureK } 或 null */
   function fitDevice(dev, opts) {
     if (!dev) return null;
-    var rsCorrect = !!(opts && opts.rsCorrect);
-    var tempK = (opts && isFinite(opts.temperatureK) && opts.temperatureK > 200) ? opts.temperatureK : 300;
+    var options = getOptions(opts);
+    var rsCorrect = options.rsCorrect;
+    var tempK = options.temperatureK;
     var ktq = ktqAt(tempK);
     var rev = (dev.rev && dev.rev.points && dev.rev.points.length) ? dev.rev.points : null;
     var fwd = (dev.fwd && dev.fwd.points && dev.fwd.points.length) ? dev.fwd.points : null;
     if (!rev && !fwd) return null;
-    // t9（P0-1）：Rs 修正用面积归一化值 Rs·A（专家审阅确认仪器 Rs 为绝对 Ω；本批 A=0.0625，Rs·A≈1.94 Ω·cm²）
-    var revRsArea = isFinite(dev.rev && dev.rev.rs) && isFinite(dev.area) ? dev.rev.rs * dev.area : NaN;
-    var fwdRsArea = isFinite(dev.fwd && dev.fwd.rs) && isFinite(dev.area) ? dev.fwd.rs * dev.area : NaN;
-    var revRs = rsCorrect ? (isFinite(revRsArea) ? revRsArea : (isFinite(dev.rsArea) ? dev.rsArea : 0)) : 0;
-    var fwdRs = rsCorrect ? (isFinite(fwdRsArea) ? fwdRsArea : (isFinite(dev.rsArea) ? dev.rsArea : 0)) : 0;
+    // 按现有仪器 Ω 字段假设换算 Rs·A；优先各方向实际面积。
+    var revArea = dev.rev && isNum(dev.rev.area) && dev.rev.area > 0 ? dev.rev.area : dev.area;
+    var fwdArea = dev.fwd && isNum(dev.fwd.area) && dev.fwd.area > 0 ? dev.fwd.area : dev.area;
+    var revRsArea = dev.rev && isNum(dev.rev.rs) && isNum(revArea) && revArea > 0 ? dev.rev.rs * revArea : NaN;
+    var fwdRsArea = dev.fwd && isNum(dev.fwd.rs) && isNum(fwdArea) && fwdArea > 0 ? dev.fwd.rs * fwdArea : NaN;
+    var revRs = rsCorrect ? (isNum(revRsArea) ? revRsArea : (isNum(dev.rsArea) ? dev.rsArea : 0)) : 0;
+    var fwdRs = rsCorrect ? (isNum(fwdRsArea) ? fwdRsArea : (isNum(dev.rsArea) ? dev.rsArea : 0)) : 0;
     var fr = rev ? fitOne(rev, revRs, ktq) : null;
     var ff = fwd ? fitOne(fwd, fwdRs, ktq) : null;
     if (!fr && !ff) return null;
     var both = !!(fr && ff);
     var main = fr || ff; // 主方向（反扫优先）
-    // t10（P2-1）：窗口敏感性——主方向用邻近窗口 frac 0.15–0.85 复算，n 相对变化 >20% → 敏感
-    var wDelta = null;
-    var mainPts = fr ? rev : fwd;
-    var mainRs = fr ? revRs : fwdRs;
-    if (mainPts && main.N >= 4) {
-      var alt = fitOne(mainPts, mainRs, ktq, 0.15, 0.85);
-      if (alt && isFinite(alt.n) && isFinite(main.n) && main.n > 0) {
-        wDelta = Math.abs(alt.n - main.n) / main.n;
-      }
+    function assess(f, pts, resistance) {
+      if (!f) return;
+      var alt = fitOne(pts, resistance, ktq, 0.15, 0.85);
+      f.temperatureK = tempK;
+      f.windowDeltaN = alt && isFinite(alt.n) && f.n > 0 ? Math.abs(alt.n - f.n) / f.n : null;
+      f.windowSensitive = f.windowDeltaN != null && f.windowDeltaN > 0.20;
+      f.grade = gradeFor(f);
     }
+    assess(fr, rev, revRs); assess(ff, fwd, fwdRs);
+    function conservative(key, takeMin) {
+      if (!both) return main[key];
+      if (fr[key] == null) return ff[key];
+      if (ff[key] == null) return fr[key];
+      return takeMin ? Math.min(fr[key], ff[key]) : Math.max(fr[key], ff[key]);
+    }
+    var wDelta = conservative('windowDeltaN', false);
     var out = {
       n: NaN, J0: NaN, n_rev: fr ? fr.n : NaN, J0_rev: fr ? fr.J0 : NaN,
       n_fwd: ff ? ff.n : NaN, J0_fwd: ff ? ff.J0 : NaN,
       dN: null, dLogJ0: null, dN_s: null, dLogJ0_s: null,
       dir: both ? 'both' : (fr ? 'rev' : 'fwd'),
-      r2: main.r2, points: main.points, Jsc: main.Jsc,
-      N: main.N, dV: main.dV, se: main.se, seLogJ0: main.seLogJ0, // t9/t10：质量指标
+      r2: conservative('r2', true), points: conservative('points', true), Jsc: main.Jsc,
+      N: conservative('N', true), dV: conservative('dV', true), se: conservative('se', false), seLogJ0: conservative('seLogJ0', false),
       windowDeltaN: wDelta, windowSensitive: wDelta != null && wDelta > 0.20, // t10：窗口敏感性
       grade: null, // t10：A/B/C 质量分级
-      Rs: isFinite(dev.rs) ? dev.rs : NaN,
-      Rsh: isFinite(dev.rsh) ? dev.rsh : NaN,
-      rsCorrect: rsCorrect,
+      Rs: isNum(dev.rs) ? dev.rs : NaN,
+      Rsh: isNum(dev.rsh) ? dev.rsh : NaN,
+      rsCorrect: !!(rsCorrect && (!fr || fr.rsCorrect) && (!ff || ff.rsCorrect)),
+      rsCorrectRequested: rsCorrect,
+      rsCorrectionApplied: (fr && fr.rsCorrect ? 1 : 0) + (ff && ff.rsCorrect ? 1 : 0),
+      rsCorrectionTotal: (fr ? 1 : 0) + (ff ? 1 : 0),
+      fit_rev: fr, fit_fwd: ff,
+      grade_rev: fr ? fr.grade : null, grade_fwd: ff ? ff.grade : null,
       temperatureK: tempK
     };
     if (both) {
@@ -174,7 +215,7 @@
       out.n = fr ? fr.n : ff.n;
       out.J0 = fr ? fr.J0 : ff.J0;
     }
-    out.grade = gradeFor(out); // t10：A/B/C 分级（基于主方向 N/ΔV/CI/窗口稳定）
+    out.grade = both ? (fr.grade > ff.grade ? fr.grade : ff.grade) : main.grade;
     return out;
   }
 
@@ -182,6 +223,9 @@
     fitDevice: fitDevice,
     linfit: linfit,
     KTQ: KTQ,
-    ktqAt: ktqAt
+    ktqAt: ktqAt,
+    getOptions: getOptions,
+    getDefaultOptions: getDefaultOptions,
+    setOptions: setOptions
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -30,7 +30,7 @@
   /** 条件色：优先 chartStyle.condColors，否则按条件序号调色板 */
   function condColor(i, cond) {
     var ck = condNameOf(cond);
-    if (C && C.chartStyle && C.chartStyle.condColors && C.chartStyle.condColors[ck]) {
+    if (C && C.chartStyle && C.chartStyle.condColors && Object.prototype.hasOwnProperty.call(C.chartStyle.condColors, ck) && typeof C.chartStyle.condColors[ck] === 'string') {
       return C.chartStyle.condColors[ck];
     }
     return PALETTE[i % PALETTE.length];
@@ -58,18 +58,47 @@
   }
 
   /** t8：n/J₀ 取数口径（localStorage 持久化，默认 avg=正反扫平均主值） */
+  var DEFAULT_MODE = 'avg', modeValue = null;
   function corrMode() {
+    if (modeValue) return modeValue;
     try {
       var m = localStorage.getItem('jv-corr-mode');
-      if (m === 'rev' || m === 'fwd' || m === 'avg') return m;
+      if (m === 'rev' || m === 'fwd' || m === 'avg') modeValue = m;
     } catch (e) { /* 无 localStorage 用默认 */ }
-    return 'avg';
+    if (!modeValue) modeValue = DEFAULT_MODE;
+    return modeValue;
   }
   function setCorrMode(m) {
+    if (m !== 'avg' && m !== 'rev' && m !== 'fwd') return;
+    modeValue = m;
     try { localStorage.setItem('jv-corr-mode', m); } catch (e) { /* 忽略 */ }
+  }
+  function getSettings() { return { mode: corrMode() }; }
+  function getDefaultSettings() { return { mode: DEFAULT_MODE }; }
+  function applySettings(settings) {
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return getSettings();
+    setCorrMode(settings.mode);
+    if (typeof document !== 'undefined') {
+      var sel = $('corr-mode');
+      if (sel) sel.value = corrMode();
+      var modal = $('corr-modal');
+      if (modal && !modal.hidden) { refreshView(); updateModeTitle(); }
+    }
+    return getSettings();
+  }
+  function unavailableText(pair, en) {
+    var status = pair && pair.status;
+    if (status === 'constant') return en ? 'Undefined correlation: constant input' : '相关不可定义：参数为常量';
+    if (status === 'near-constant') return en ? 'Not tested: near-constant input' : '未做检验：参数变化接近浮点精度';
+    return en ? 'Insufficient valid pairs (n < 3)' : '成对有效样本不足（n < 3）';
   }
   var MODE_LABEL = { avg: '汇总', rev: '反扫', fwd: '正扫' };
   var MODE_LABEL_EN = { avg: 'summary', rev: 'reverse', fwd: 'forward' }; // i18n：模式标签英文
+  function fitBasisLabel(en) {
+    var options = global.JVFit.getOptions();
+    return (en ? MODE_LABEL_EN : MODE_LABEL)[corrMode()] + ' · ' + options.temperatureK + ' K · ' +
+      (en ? 'Rs correction ' + (options.rsCorrect ? 'on' : 'off') : 'Rs 修正' + (options.rsCorrect ? '开' : '关'));
+  }
 
   /** t4-4：按选中子集重建数据（rows/matrix）；选择状态跨格保持（不重置 curPair） */
   function buildView() {
@@ -147,6 +176,7 @@
   function refreshView() {
     if (!lastBuilt) return;
     var m = buildView();
+    updateModeTitle();
     renderMatrix($('corr-matrix'), lastBuilt, m);
     renderSummary(m);
     if (curPair) {
@@ -195,14 +225,14 @@
           var it = p.data;
           var ca = params[it.value[0]], cb = params[it.value[1]];
           if (!it.cell || it.r === null) {
-            return '<b>' + ca.label + ' × ' + cb.label + '</b><br/>数据不足（成对有效 n &lt; 3）';
+            return '<b>' + ca.label + ' × ' + cb.label + '</b><br/>' + esc(unavailableText(it.cell, typeof I18N !== 'undefined' && I18N.getLang() === 'en')) + '<br/>n = ' + (it.cell ? it.cell.n : 0);
           }
           var c = it.cell;
           return '<b>' + ca.label + ' × ' + cb.label + '</b><br/>' +
             'r = ' + c.r.toFixed(3) + '<br/>' +
-            'p = ' + c.p.toExponential(1) + '<br/>' +
+            'p = ' + (isNum(c.p) ? c.p.toExponential(1) : 'N/A') + '<br/>' +
             'n = ' + c.n + '<br/>' +
-            '显著性 ' + (c.star || 'ns');
+            '显著性 ' + (c.star || 'ns') + (c.smallSample ? '<br/>' + ((typeof I18N !== 'undefined' && I18N.getLang() === 'en') ? 'Small sample; interpret with care' : '小样本，谨慎解读') : '');
         }
       },
       grid: { left: 58, right: 18, top: 38, bottom: 84, containLabel: false },
@@ -311,11 +341,11 @@
         ? 'No valid devices (or too few samples) for this parameter pair on the selected conditions (' + paramName(pA) + ' × ' + paramName(pB) + '); no scatter to plot.'
         : '所选条件下该参数对（' + paramName(pA) + ' × ' + paramName(pB) + '）无有效器件（或样本过少），暂无可视化的散点。';
       dom.appendChild(msg);
-      if (titleEl) titleEl.textContent = enMsg ? (paramName(pA) + ' × ' + paramName(pB) + '    No valid data (n=0)') : (paramName(pA) + ' × ' + paramName(pB) + '    无有效数据（n=0）');
+      if (titleEl) titleEl.textContent = paramName(pA) + ' × ' + paramName(pB) + (enMsg ? '    No valid data (n=0)' : '    无有效数据（n=0）') + '  [' + (enMsg ? 'n/J₀ basis: ' : 'n/J₀ 口径：') + fitBasisLabel(enMsg) + ']';
       return;
     }
 
-    var groups = {};
+    var groups = Object.create(null);
     pts.forEach(function (pt) {
       if (!groups[pt.cond]) groups[pt.cond] = [];
       groups[pt.cond].push(pt);
@@ -350,8 +380,9 @@
     }
 
     if (titleEl) {
-      var sub = (pr && isNum(pr.r)) ? ('r=' + pr.r.toFixed(3) + '  p=' + pr.p.toExponential(1) + '  ' + (pr.star || 'ns') + '  n=' + pr.n + '  R²=' + (pr.r * pr.r).toFixed(3)) : '数据不足';
-      titleEl.textContent = paramName(pA) + ' × ' + paramName(pB) + '    ' + sub;
+      var scatterEn = (typeof I18N !== 'undefined' && I18N.getLang() === 'en');
+      var sub = (pr && isNum(pr.r)) ? ('r=' + pr.r.toFixed(3) + '  p=' + (isNum(pr.p) ? pr.p.toExponential(1) : 'N/A') + '  ' + (pr.star || 'ns') + '  n=' + pr.n + '  R²=' + (pr.r * pr.r).toFixed(3) + (pr.smallSample ? (scatterEn ? '  Small sample' : '  小样本') : '')) : unavailableText(pr, scatterEn);
+      titleEl.textContent = paramName(pA) + ' × ' + paramName(pB) + '    ' + sub + '  [' + (scatterEn ? 'n/J₀ basis: ' : 'n/J₀ 口径：') + fitBasisLabel(scatterEn) + ']';
     }
 
     var chart = freshChart(dom);
@@ -367,8 +398,8 @@
           var d = p.data;
           if (p.seriesName === '拟合线' || p.seriesName === 'Fit line') return '';
           var enTt = (typeof I18N !== 'undefined' && I18N.getLang() === 'en'); // i18n：tooltip
-          return (enTt ? '<b>' + (d.cond || '') + ' · Device #' + (d.dev || '—') + '</b><br/>'
-                       : '<b>' + (d.cond || '') + ' · 器件 #' + (d.dev || '—') + '</b><br/>') +
+          return (enTt ? '<b>' + esc(d.cond || '') + ' · Device #' + esc(d.dev || '—') + '</b><br/>'
+                       : '<b>' + esc(d.cond || '') + ' · 器件 #' + esc(d.dev || '—') + '</b><br/>') +
             pA.label + ' = ' + trimNum(d.value[0]) + '<br/>' +
             pB.label + ' = ' + trimNum(d.value[1]);
         }
@@ -493,8 +524,7 @@
     var t = document.querySelector('.corr-matrix-col .corr-fig-title');
     if (t) {
       var en = (typeof I18N !== 'undefined' && I18N.getLang() === 'en'); // i18n：矩阵标题
-      var mode = (en ? MODE_LABEL_EN : MODE_LABEL)[corrMode()] || '平均';
-      t.textContent = en ? ('Correlation matrix (n/J₀ basis: ' + mode + ')') : ('相关性矩阵（n/J₀ 口径：' + mode + '）');
+      t.textContent = en ? ('Correlation matrix (n/J₀ basis: ' + fitBasisLabel(en) + ')') : ('相关性矩阵（n/J₀ 口径：' + fitBasisLabel(en) + '）');
     }
   }
 
@@ -549,6 +579,9 @@
     close: close,
     dispose: dispose,
     selectPair: selectPair,
-    refreshView: refreshView
+    refreshView: refreshView,
+    getSettings: getSettings,
+    getDefaultSettings: getDefaultSettings,
+    applySettings: applySettings
   };
 })(typeof window !== 'undefined' ? window : globalThis);

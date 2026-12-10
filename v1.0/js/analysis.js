@@ -30,7 +30,7 @@
 
   /** 从解析数据（条件对象）聚合等效电路参数统计（每条件运行一次）。opts={rsCorrect} 透传拟合。 */
   function conditionStats(cond, opts) {
-    var rs = [], rsh = [], n = [], j0 = [], pce = [], active = 0, nDiff = [], j0Diff = [], nRev = [], nFwd = [], j0Rev = [], j0Fwd = [], revRs = [], fwdRs = [], nDS = [], j0DS = [], rsArea = [], rshArea = [], nN = [], nDV = [], nSE = [], r2s = [], grades = [], wSens = 0, j0Conf = 0, stepVs = [], delayMs = [], tempCs = [], lightS = [];
+    var rs = [], rsh = [], n = [], j0 = [], pce = [], active = 0, nDiff = [], j0Diff = [], nRev = [], nFwd = [], j0Rev = [], j0Fwd = [], revRs = [], fwdRs = [], nDS = [], j0DS = [], rsArea = [], rshArea = [], nN = [], nDV = [], nSE = [], r2s = [], grades = [], wSens = 0, j0Conf = 0, stepVs = [], delayMs = [], tempCs = [], lightS = [], rsCorrected = 0, rsRequested = 0, rsDirections = 0, rsAppliedDirections = 0;
     (cond.devices || []).forEach(function (d) {
       if (d.excluded) return; // V2 修正：被排除的器件不计入分析统计（与主功能"排除=不参与统计"一致）
       active++;
@@ -42,17 +42,23 @@
       if (isNum(d.lightSun)) lightS.push(d.lightSun);
       if (isNum(d.rsh)) rsh.push(d.rsh);
       if (isNum(d.rs)) rs.push(d.rs);
-      // t9（P0-1）：面积归一化 Rs/Rsh（Rs×A，专家审阅确认仪器 Rs 为绝对 Ω 口径）
+      // 按现有仪器 Ω 字段假设换算面积归一化 Rs/Rsh（Rs×A）。
       if (isNum(d.rsArea)) rsArea.push(d.rsArea);
       if (isNum(d.rshArea)) rshArea.push(d.rshArea);
       // t8-2：方向级 Rs（正扫/反扫各自参数表行值，供诊断卡配对解读）
       if (isNum(d.rev && d.rev.rs)) revRs.push(d.rev.rs);
       if (isNum(d.fwd && d.fwd.rs)) fwdRs.push(d.fwd.rs);
       // 拟合 n/J0（可缺失，不强制）：对每器件跑一次拟合
-      if (global.JVFit && d.rev && d.rev.points && d.rev.points.length) {
+      if (global.JVFit && global.JVFit.fitDevice) {
         var f = global.JVFit.fitDevice(d, opts); // t8：opts 透传 rsCorrect；t9：temperatureK
         if (f && isNum(f.n) && isNum(f.J0)) {
           n.push(f.n); j0.push(f.J0);
+          if (f.rsCorrectRequested) {
+            rsRequested++;
+            if (f.rsCorrect) rsCorrected++;
+            rsDirections += f.rsCorrectionTotal;
+            rsAppliedDirections += f.rsCorrectionApplied;
+          }
           // t10（P1-2）：拟合覆盖率——成功拟合数、质量分级、J₀ 可信（A 级）、窗口敏感
           if (f.grade === 'A') { grades.push('A'); j0Conf++; }
           else if (f.grade === 'B') grades.push('B');
@@ -88,7 +94,11 @@
       // t8-2：方向级 Rs 中位（正扫/反扫各自仪器值，诊断卡配对展示）
       revRsMed: median(revRs), fwdRsMed: median(fwdRs),
       // t9（P0-1）：面积归一化中位（Ω·cm² 口径）
-      rsAreaMed: median(rsArea), rshAreaMed: median(rshArea),
+      rsAreaMed: rsArea.length === rs.length ? median(rsArea) : NaN, rshAreaMed: rshArea.length === rsh.length ? median(rshArea) : NaN,
+      availableCounts: { rs: rs.length, rsh: rsh.length, n: n.length, j0: j0.length },
+      rsAreaCount: rsArea.length, rshAreaCount: rshArea.length,
+      rsCorrectedFit: rsCorrected, rsCorrectionRequestedFit: rsRequested,
+      rsCorrectionAppliedDirections: rsAppliedDirections, rsCorrectionTotalDirections: rsDirections,
       // t9（P1-3）：有符号方向差中位 + 系统性方向统计（δn>0 = 正扫更高 的比例）
       dNSMed: median(nDS), dLogJ0SMed: median(j0DS),
       fwdHigherN: nDS.length ? nDS.filter(function (v) { return v > 0; }).length : 0, fwdHigherNTotal: nDS.length,
@@ -117,8 +127,11 @@
   /** 核心：生成参考性诊断。cond/base 为 conditionStats 的返回。opts 可覆盖阈值。 */
   function analyze(cond, base, opts) {
     var T = Object.assign({}, DEFAULTS, opts || {});
-    var out = { verdicts: [], advice: [], summary: '', hasIp: false };
+    var out = { verdicts: [], advice: [], summary: '', hasIp: false, evaluatedKeys: [], missingKeys: [], complete: false, lowQualityFit: !!(cond.gradeCounts && cond.gradeCounts.C > 0) };
     var rsh = cond.rshMed, rs = cond.rsMed, n = cond.nMed, j0 = cond.j0Med;
+    var values = { rs: rs, rsh: rsh, n: n, j0: j0 };
+    ['rs', 'rsh', 'n', 'j0'].forEach(function (k) { (isNum(values[k]) ? out.evaluatedKeys : out.missingKeys).push(k); });
+    out.complete = out.missingKeys.length === 0;
     // t10（P1-5）：面积归一化阈值优先（Ω·cm² 内部口径，防换掩模忘改阈值）——rsAreaMed/rshAreaMed 有效时用
     var rsEff = isNum(cond.rsAreaMed) ? cond.rsAreaMed : rs;
     var rshEff = isNum(cond.rshAreaMed) ? cond.rshAreaMed : rsh;
@@ -126,50 +139,64 @@
     var rshLowT = isNum(cond.rshAreaMed) ? (T.RSH_LOW_AREA != null ? T.RSH_LOW_AREA : 312.5) : T.RSH_LOW;
 
     // 1) 无明显参数：提示用 Base 前先设 Base；若连 rsh/rs 都无 → 返回空
-    if (!isNum(rsh) && !isNum(rs)) {
-      out.summary = { zh: '该条件缺少 Rs/Rsh 参数（数据未含对应列），暂无法做等效电路诊断。', en: 'This condition lacks Rs/Rsh parameters (columns not present in the data); equivalent-circuit diagnosis unavailable.' };
+    if (!out.evaluatedKeys.length) {
+      out.summary = { zh: 'Rs、Rsh、n、J₀ 均缺少有效值，四项均未评估。', en: 'No valid Rs, Rsh, n or J₀ values; all four parameters are unassessed.' };
       return out;
     }
 
-    var hasBase = base && isNum(base.rshMed);
+    var hasBase = !!base;
+    function baseComparison(key) {
+      if (!base || !isNum(base[key + 'Med']) || !(base[key + 'Med'] > 0)) return null;
+      var currentArea = cond[key + 'AreaMed'], baseArea = base[key + 'AreaMed'];
+      if (isNum(currentArea) && isNum(baseArea) && baseArea > 0) return currentArea / baseArea;
+      // 双方都没有面积时明确保留 Ω 原值口径；一方有面积时禁止混用。
+      if (!isNum(currentArea) && !isNum(baseArea)) return values[key] / base[key + 'Med'];
+      return null;
+    }
+    var rshRatio = baseComparison('rsh'), rsRatio = baseComparison('rs');
+    if (base && ((isNum(rsh) && isNum(base.rshMed) && (!isNum(cond.rshAreaMed) || !isNum(base.rshAreaMed))) || (isNum(rs) && isNum(base.rsMed) && (!isNum(cond.rsAreaMed) || !isNum(base.rsAreaMed))))) {
+      out.verdicts.push({ level: 'info', key: 'area', text: '当前条件或 Base 缺少完整面积信息，不能做面积归一化的相对电阻比较；双方均无面积时，百分比仅比较 Ω 原值。', textEn: 'Area information is incomplete for this condition or Base, so an area-normalized relative resistance comparison is unavailable; percentages compare raw Ω only when neither has area data.' });
+    }
 
     // Rsh（漏电 / 钝化）——t10：面积归一化口径判定，文案注明 Ω·cm²
     if (isNum(rsh)) {
       var rshLow = rshEff < rshLowT;
-      var rshVsBase = hasBase ? (rsh / base.rshMed) : 1;
+      var hasRshBase = isNum(rshRatio);
+      var rshVsBase = hasRshBase ? rshRatio : 1;
       var rshUnit = isNum(cond.rshAreaMed) ? ' Ω·cm²' : ' Ω';
       var rshDisp = isNum(cond.rshAreaMed) ? fmtRsh(cond.rshAreaMed) : fmtRsh(rsh);
-      if (rshLow && (!hasBase || rshVsBase < T.RATIO_RSH)) {
+      if (rshLow && (!hasRshBase || rshVsBase < T.RATIO_RSH)) {
         out.verdicts.push({ level: 'warn', key: 'rsh',
-          text: '并联电阻偏低（' + rshDisp + rshUnit + (hasBase ? '，约为 Base 的 ' + Math.round(rshVsBase * 100) + '%' : '') + '）→ 提示漏电 / 针孔 / 钝化层失效风险，Jsc 与 FF 可能被拉低。建议检查界面钝化层、退火工艺与是否局部短接。',
-          textEn: 'Shunt resistance low (' + rshDisp + rshUnit + (hasBase ? ', ≈ ' + Math.round(rshVsBase * 100) + '% of Base' : '') + ') → leakage / pinhole / passivation-failure risk; Jsc and FF may be dragged down. Check interface passivation, annealing and possible local shorts.' });
-      } else if (rshVsBase < T.RATIO_RSH && hasBase) {
+          text: '并联电阻偏低（' + rshDisp + rshUnit + (hasRshBase ? '，约为 Base 的 ' + Math.round(rshVsBase * 100) + '%' : '') + '）→ 提示漏电 / 针孔 / 钝化层失效风险，Jsc 与 FF 可能被拉低。建议检查界面钝化层、退火工艺与是否局部短接。',
+          textEn: 'Shunt resistance low (' + rshDisp + rshUnit + (hasRshBase ? ', ≈ ' + Math.round(rshVsBase * 100) + '% of Base' : '') + ') → leakage / pinhole / passivation-failure risk; Jsc and FF may be dragged down. Check interface passivation, annealing and possible local shorts.' });
+      } else if (rshVsBase < T.RATIO_RSH && hasRshBase) {
         out.verdicts.push({ level: 'info', key: 'rsh',
           text: 'Rsh 较 Base 偏低（' + Math.round(rshVsBase * 100) + '%）但未低于绝对阈值（' + fmtRsh(rshLowT) + rshUnit + '）→ 轻微漏电倾向，暂不构成主瓶颈。',
           textEn: 'Rsh slightly below Base (' + Math.round(rshVsBase * 100) + '%) but above the absolute threshold (' + fmtRsh(rshLowT) + rshUnit + ') → mild leakage tendency; not the main bottleneck yet.' });
       } else {
-        out.verdicts.push({ level: 'ok', key: 'rsh', text: '并联电阻正常（' + rshDisp + rshUnit + (hasBase ? '，约 Base 的 ' + Math.round(rshVsBase * 100) + '%' : '') + '）→ 漏电风险低。',
-          textEn: 'Shunt resistance normal (' + rshDisp + rshUnit + (hasBase ? ', ≈ ' + Math.round(rshVsBase * 100) + '% of Base' : '') + ') → low leakage risk.' });
+        out.verdicts.push({ level: 'ok', key: 'rsh', text: '并联电阻正常（' + rshDisp + rshUnit + (hasRshBase ? '，约 Base 的 ' + Math.round(rshVsBase * 100) + '%' : '') + '）→ 漏电风险低。',
+          textEn: 'Shunt resistance normal (' + rshDisp + rshUnit + (hasRshBase ? ', ≈ ' + Math.round(rshVsBase * 100) + '% of Base' : '') + ') → low leakage risk.' });
       }
     }
 
     // Rs（串联损耗）——V2 收尾：推测性指导 + 保留物理正确（Voc 不直接归因 Rs）
     if (isNum(rs)) {
       var rsHigh = rsEff > rsHighT;
-      var rsVsBase = hasBase ? (rs / base.rsMed) : 1;
+      var hasRsBase = isNum(rsRatio);
+      var rsVsBase = hasRsBase ? rsRatio : 1;
       var rsUnit = isNum(cond.rsAreaMed) ? ' Ω·cm²' : ' Ω';
       var rsDisp = isNum(cond.rsAreaMed) ? rsEff.toFixed(2) : fmtRs(rs);
-      if (rsHigh && (!hasBase || rsVsBase > T.RATIO_RS)) {
+      if (rsHigh && (!hasRsBase || rsVsBase > T.RATIO_RS)) {
         out.verdicts.push({ level: 'warn', key: 'rs',
-          text: '串联电阻偏高（' + rsDisp + rsUnit + (hasBase ? '，约为 Base 的 ' + Math.round(rsVsBase * 100) + '%' : '') + '）→ 可能为接触/电极/传输层损耗，通常表现为 FF 与输出功率下降；建议检查正面电极、传输层接触与体串联阻抗。若同时观察到 Voc 下降，可能涉及界面/接触的共同退化，需进一步排查。',
-          textEn: 'Series resistance high (' + rsDisp + rsUnit + (hasBase ? ', ≈ ' + Math.round(rsVsBase * 100) + '% of Base' : '') + ') → possible contact / electrode / transport-layer loss, usually shown as lower FF and output power; check front electrode, transport-layer contact and bulk series impedance. If Voc also drops, a common interface/contact degradation may be involved — investigate further.' });
-      } else if (rsVsBase > T.RATIO_RS && hasBase) {
+          text: '串联电阻偏高（' + rsDisp + rsUnit + (hasRsBase ? '，约为 Base 的 ' + Math.round(rsVsBase * 100) + '%' : '') + '）→ 可能为接触/电极/传输层损耗，通常表现为 FF 与输出功率下降；建议检查正面电极、传输层接触与体串联阻抗。若同时观察到 Voc 下降，可能涉及界面/接触的共同退化，需进一步排查。',
+          textEn: 'Series resistance high (' + rsDisp + rsUnit + (hasRsBase ? ', ≈ ' + Math.round(rsVsBase * 100) + '% of Base' : '') + ') → possible contact / electrode / transport-layer loss, usually shown as lower FF and output power; check front electrode, transport-layer contact and bulk series impedance. If Voc also drops, a common interface/contact degradation may be involved — investigate further.' });
+      } else if (rsVsBase > T.RATIO_RS && hasRsBase) {
         out.verdicts.push({ level: 'info', key: 'rs',
           text: 'Rs 较 Base 偏高（' + Math.round(rsVsBase * 100) + '%）但未超绝对阈值（' + rsHighT.toFixed(2) + rsUnit + '）→ 轻微串联损耗倾向（主要影响 FF）。',
           textEn: 'Rs slightly above Base (' + Math.round(rsVsBase * 100) + '%) but below the absolute threshold (' + rsHighT.toFixed(2) + rsUnit + ') → mild series-resistance tendency (mainly affects FF).' });
       } else {
-        out.verdicts.push({ level: 'ok', key: 'rs', text: '串联电阻正常（' + rsDisp + rsUnit + (hasBase ? '，约 Base 的 ' + Math.round(rsVsBase * 100) + '%' : '') + '）。',
-          textEn: 'Series resistance normal (' + rsDisp + rsUnit + (hasBase ? ', ≈ ' + Math.round(rsVsBase * 100) + '% of Base' : '') + ').' });
+        out.verdicts.push({ level: 'ok', key: 'rs', text: '串联电阻正常（' + rsDisp + rsUnit + (hasRsBase ? '，约 Base 的 ' + Math.round(rsVsBase * 100) + '%' : '') + '）。',
+          textEn: 'Series resistance normal (' + rsDisp + rsUnit + (hasRsBase ? ', ≈ ' + Math.round(rsVsBase * 100) + '% of Base' : '') + ').' });
       }
     }
 
@@ -203,8 +230,8 @@
         out.verdicts.push({ level: 'info', key: 'n', text: '表观理想因子中等（n=' + n.toFixed(2) + '），存在一定非理想成分，复合风险可控。',
           textEn: 'Apparent ideality factor moderate (n=' + n.toFixed(2) + '); some non-ideal component, recombination risk manageable.' });
       } else {
-        out.verdicts.push({ level: 'ok', key: 'n', text: '表观理想因子较低（n=' + n.toFixed(2) + '），复合相对理想。',
-          textEn: 'Apparent ideality factor low (n=' + n.toFixed(2) + '); recombination relatively ideal.' });
+        out.verdicts.push({ level: 'ok', key: 'n', text: '表观理想因子较低（n=' + n.toFixed(2) + '），未超当前阈值；低 n 本身不能确定复合损失较小。',
+          textEn: 'Apparent ideality factor low (n=' + n.toFixed(2) + '), below the current threshold; low n alone does not establish lower recombination loss.' });
       }
       out.hasIp = true;
     }
@@ -212,21 +239,34 @@
     // J0（复合强度 / Voc 亏损）——V2 收尾：推测性 + 二级定位（外推型参数）
     if (isNum(j0)) {
       var j0High = j0 > T.J0_HIGH;
-      var j0VsBase = hasBase && isNum(base.j0Med) ? (j0 / base.j0Med) : 1;
+      var hasJ0Base = hasBase && isNum(base.j0Med) && base.j0Med > 0;
+      var j0VsBase = hasJ0Base ? (j0 / base.j0Med) : 1;
       if (j0High) {
         out.verdicts.push({ level: 'warn', key: 'j0',
-          text: '表观 J₀（外推）偏高（' + fmt(j0) + ' mA/cm²，经验阈值/未标定）→ 可能复合偏强（Voc 被压），或外推不确定度较大；建议结合暗态 JV 复核。主要用于同批相对比较，绝对阈值谨慎。' + (hasBase ? ' 约为 Base 的 ' + Math.round(j0VsBase * 100) + '%。' : ''),
-          textEn: 'Apparent J₀ (extrapolated) high (' + fmt(j0) + ' mA/cm², empirical/uncalibrated threshold) → possibly stronger recombination (pressing Voc), or large extrapolation uncertainty; cross-check with dark JV. For within-batch relative comparison; treat the absolute threshold with care.' + (hasBase ? ' ≈ ' + Math.round(j0VsBase * 100) + '% of Base.' : '') });
-      } else if (hasBase && isNum(base.j0Med) && j0VsBase > 3) {
+          text: '表观 J₀（外推）偏高（' + fmt(j0) + ' mA/cm²，经验阈值/未标定）→ 可能复合偏强（Voc 被压），或外推不确定度较大；建议结合暗态 JV 复核。主要用于同批相对比较，绝对阈值谨慎。' + (hasJ0Base ? ' 约为 Base 的 ' + Math.round(j0VsBase * 100) + '%。' : ''),
+          textEn: 'Apparent J₀ (extrapolated) high (' + fmt(j0) + ' mA/cm², empirical/uncalibrated threshold) → possibly stronger recombination (pressing Voc), or large extrapolation uncertainty; cross-check with dark JV. For within-batch relative comparison; treat the absolute threshold with care.' + (hasJ0Base ? ' ≈ ' + Math.round(j0VsBase * 100) + '% of Base.' : '') });
+      } else if (hasJ0Base && j0VsBase > 3) {
         out.verdicts.push({ level: 'info', key: 'j0', text: '表观 J₀（外推）较 Base 偏高（' + Math.round(j0VsBase * 100) + '%）但未超经验阈值 → 可能有轻微复合增强趋势。',
           textEn: 'Apparent J₀ (extrapolated) above Base (' + Math.round(j0VsBase * 100) + '%) but below the empirical threshold → mild recombination-enhancement tendency.' });
       } else {
-        out.verdicts.push({ level: 'ok', key: 'j0', text: '表观 J₀（外推）正常（' + fmt(j0) + ' mA/cm²' + (hasBase && isNum(base.j0Med) ? '，约 Base 的 ' + Math.round(j0VsBase * 100) + '%' : '') + '，经验阈值仅参考）。',
-          textEn: 'Apparent J₀ (extrapolated) normal (' + fmt(j0) + ' mA/cm²' + (hasBase && isNum(base.j0Med) ? ', ≈ ' + Math.round(j0VsBase * 100) + '% of Base' : '') + '; empirical threshold only reference).' });
+        out.verdicts.push({ level: 'ok', key: 'j0', text: '表观 J₀（外推）正常（' + fmt(j0) + ' mA/cm²' + (hasJ0Base ? '，约 Base 的 ' + Math.round(j0VsBase * 100) + '%' : '') + '，经验阈值仅参考）。',
+          textEn: 'Apparent J₀ (extrapolated) normal (' + fmt(j0) + ' mA/cm²' + (hasJ0Base ? ', ≈ ' + Math.round(j0VsBase * 100) + '% of Base' : '') + '; empirical threshold only reference).' });
       }
       out.hasIp = true;
     }
 
+    if (out.lowQualityFit) {
+      out.verdicts.forEach(function (v) {
+        if (v.key !== 'n' && v.key !== 'j0') return;
+        v.level = 'info';
+        var value = v.key === 'n' ? 'n=' + n.toFixed(2) : 'J₀=' + fmt(j0) + ' mA/cm²';
+        v.text = '全部可用拟合均保留，含 C 级 ' + cond.gradeCounts.C + ' 台；汇总 ' + value + ' 仅作趋势，不据此判定复合瓶颈，需复核拟合窗口与原始曲线。';
+        v.textEn = 'All available fits are retained, including ' + cond.gradeCounts.C + ' grade-C devices; summary ' + value + ' is a trend only. Review fit windows and raw curves before attributing a recombination bottleneck.';
+      });
+    }
+    if (out.missingKeys.length) {
+      out.advice.push({ zh: '已评估：' + out.evaluatedKeys.join(' / ') + '；未评估：' + out.missingKeys.join(' / ') + '（缺少有效值）。', en: 'Assessed: ' + out.evaluatedKeys.join(' / ') + '; unassessed: ' + out.missingKeys.join(' / ') + ' (no valid values).' });
+    }
     // 组合判据 → 建议
     var warnKeys = out.verdicts.filter(function (v) { return v.level === 'warn'; }).map(function (v) { return v.key; });
     if (warnKeys.indexOf('rs') >= 0 && warnKeys.indexOf('rsh') < 0 && warnKeys.indexOf('n') < 0) {
@@ -241,15 +281,19 @@
     if (warnKeys.indexOf('j0') >= 0 && warnKeys.indexOf('n') < 0) {
       out.advice.push({ zh: 'J₀ 偏高提示复合偏强——可复核理想因子与 Voc 损耗，结合暗态 / 光强依赖进一步定位。', en: 'High J₀ suggests stronger recombination — re-check the ideality factor and Voc loss; locate further with dark / light-intensity dependence.' });
     }
-    if (warnKeys.length === 0) {
-      out.advice.push({ zh: '四项参数均正常 → 若 PCE 仍偏低，瓶颈大概率在「光吸收 / Jsc」（膜厚、透光、形貌），此时看 Jsc 箱线图并复核膜层。', en: 'All four parameters normal → if PCE is still low, the bottleneck is likely optical / Jsc (thickness, transparency, morphology) — check the Jsc boxplot and re-verify the film stack.' });
+    if (warnKeys.length === 0 && out.complete && !out.lowQualityFit) {
+      out.advice.push({ zh: '已取得的四项参数未触发警戒阈值；若 PCE 偏低，还需结合 Jsc、原始曲线和独立测量定位。', en: 'The four available parameters did not trigger warning thresholds; if PCE is low, inspect Jsc, raw curves and independent measurements.' });
     }
 
     var okCnt = out.verdicts.filter(function (v) { return v.level === 'ok'; }).length;
     var warnCnt = warnKeys.length;
-    if (warnCnt === 0) out.summary = { zh: '诊断未见明显异常，器件健康；效率瓶颈可能不在等效电路环节。', en: 'No obvious anomaly; device healthy — the efficiency bottleneck may not lie in the equivalent-circuit stage.' };
+    if (warnCnt === 0) out.summary = { zh: '已评估参数未触发警戒阈值' + (out.missingKeys.length ? '；' + out.missingKeys.join(' / ') + ' 未评估。' : '。') + (out.lowQualityFit ? 'n/J₀ 含 C 级拟合，仅作趋势。' : ''), en: 'Assessed parameters did not trigger warning thresholds.' + (out.missingKeys.length ? ' Unassessed: ' + out.missingKeys.join(' / ') + '.' : '') + (out.lowQualityFit ? ' n/J₀ include grade-C fits and are trends only.' : '') };
     else if (warnCnt === 1) out.summary = { zh: '主要问题：' + out.verdicts.filter(function (v) { return v.level === 'warn'; }).map(function (v) { return v.text.split('→')[0]; }).join('；'), en: 'Main issue: ' + out.verdicts.filter(function (v) { return v.level === 'warn'; }).map(function (v) { return (v.textEn || v.text).split('→')[0]; }).join('; ') };
     else out.summary = { zh: '存在多方面的等效电路异常（' + warnKeys.map(function (k) { return k.toUpperCase(); }).join(' / ') + '），需分层排查。', en: 'Multiple equivalent-circuit anomalies (' + warnKeys.map(function (k) { return k.toUpperCase(); }).join(' / ') + ') — investigate layer by layer.' };
+    if (warnCnt > 0) {
+      if (out.missingKeys.length) { out.summary.zh += '；' + out.missingKeys.join(' / ') + ' 未评估。'; out.summary.en += '; unassessed: ' + out.missingKeys.join(' / ') + '.'; }
+      if (out.lowQualityFit) { out.summary.zh += ' n/J₀ 含 C 级拟合，仅作趋势。'; out.summary.en += ' n/J₀ include grade-C fits and are trends only.'; }
+    }
     void okCnt;
     return out;
   }

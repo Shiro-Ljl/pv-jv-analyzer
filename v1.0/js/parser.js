@@ -11,6 +11,19 @@
 (function (global) {
   'use strict';
 
+  /** 用户名称作字典键时不能继承 Object.prototype。外部映射也只读取自有键。 */
+  function dictionary() { return Object.create(null); }
+  function owns(obj, key) { return !!obj && Object.prototype.hasOwnProperty.call(obj, key); }
+  function ownValue(obj, key) { return owns(obj, key) ? obj[key] : undefined; }
+  function copyMap(map) {
+    if (!map || typeof map !== 'object') return null;
+    var keys = Object.keys(map);
+    if (!keys.length) return null;
+    var copy = dictionary();
+    keys.forEach(function (key) { copy[key] = map[key]; });
+    return copy;
+  }
+
   /* ================================================================
    * 5.1 文本归一化：所有表头/字段比较都先归一化，且不区分大小写
    * ================================================================ */
@@ -136,12 +149,12 @@
     // R10：其上再叠加两级用户决策——位置级（拆分为独立块，plainGroupMap）> 条件名级（分组画板合并，nameManualMap）
     if (rec && rec.condFixedName) {
       var fixedKey = rec.condFixedName;
-      if (plainGroupMap && plainGroupMap[rec.pos] !== undefined && plainGroupMap[rec.pos] !== '') {
+      if (ownValue(plainGroupMap, rec.pos) !== undefined && plainGroupMap[rec.pos] !== '') {
         fixedKey = plainGroupMap[rec.pos];
       }
       var fmap = ctx && ctx.nameManualMapPlain; // R10-5：宽表分支只认「键全部属于本文件条件名集合」的映射（见 manualMapForPlain）
       if (fmap) {
-        var fmv = fmap[fixedKey];
+        var fmv = ownValue(fmap, fixedKey);
         if (fmv !== undefined && fmv !== '') return { key: fmv, sys: false };
       }
       return { key: fixedKey, sys: false };
@@ -149,12 +162,12 @@
     var mode = ctx && ctx.mode;
     if (mode === 'user') return { key: userRuleKey(rec.name), sys: false };
     if (mode === 'guided') {
-      var isSys = isUnnamedSystemName(rec.name);
+      var isSys = isSystemFollowerName(rec.name, ctx && ctx.followerPrefixes);
       // N-r6-2：guided 模式系统名行——ck 回退 null 且退出 guided 放行（走容器语义：落单反扫并入最近命名条件）
       return { key: isSys ? null : guidedKey(rec.name, ctx && ctx.guidedRule), sys: isSys };
     }
     if (mode === 'manual') {
-      var mval = (ctx && ctx.nameManualMap) ? ctx.nameManualMap[rec.name] : undefined;
+      var mval = ownValue(ctx && ctx.nameManualMap, rec.name);
       // t45：manual 恒等映射（名→名）+ 方向记录（dir≠0）→ 回退容器基线（并入最近条件，不拆独立条件——防 '1 3.*' 类记录名
       //  造成容器记录缺失/0 器件条件）；恒等+非方向记录保持 map 键（与 map 归组键 '@cl:' 同一键槽，防同名双条件分裂）
       return { key: (mval === undefined || (mval === rec.name && rec.dir !== 0)) ? null : mval, sys: false };
@@ -268,11 +281,11 @@
   }
 
   function detectGroupCandidates(conditions) {
-    var groups = {};
+    var groups = dictionary();
     (conditions || []).forEach(function (c) {
       var core = seriesTailCore(c.name);
       if (!core) return;
-      if (!groups[core]) groups[core] = { core: core, names: {}, devices: 0 };
+      if (!groups[core]) groups[core] = { core: core, names: dictionary(), devices: 0 };
       groups[core].names[c.name] = true;
       groups[core].devices += (c.devices || []).length;
     });
@@ -296,7 +309,7 @@
   }
 
   function applyGroupDecisions(conditions, decisions) {
-    var mergeCores = {};
+    var mergeCores = dictionary();
     Object.keys(decisions || {}).forEach(function (k) {
       if (decisions[k] === 'merge') mergeCores[k] = true;
     });
@@ -372,7 +385,7 @@
       else rest.push(c);
     });
     if (!target) return conditions.slice();
-    var groups = {}, unlabeled = [];
+    var groups = dictionary(), unlabeled = [];
     target.devices.forEach(function (d) {
       if (d.srcCond) {
         if (!groups[d.srcCond]) groups[d.srcCond] = [];
@@ -608,6 +621,66 @@
     return /^[\d\s]+$/.test(m[1].trim()); // 主键全为数字+空格
   }
 
+  function systemFollowerPrefixOf(name) {
+    var core = systemNameCore(name || '');
+    var m = /^(.+?)\s*\.CH_Ref\.(Reverse|Forward)\(\d+\)$/i.exec(core);
+    if (!m) return null;
+    var pfx = normalizeText(m[1]);
+    return pfx !== '' ? pfx : null;
+  }
+
+  /** 识别仪器操作者/项目固定前缀的系统跟随行（如微晶数据中的 li.CH_Ref.Reverse(1) / li.CH_Ref.Forward(1)）：
+   *  仅当文件中存在独立命名条件，且同一非命名条件前缀的 .CH_Ref.Forward/Reverse 行跟在多个条件之后
+   *  （或单条件文件中唯一固定前缀出现多次）时，判定该前缀为系统跟随前缀。 */
+  function detectSystemFollowerPrefixes(recordNames) {
+    var out = dictionary();
+    if (!recordNames || !recordNames.length) return out;
+    var namedSet = dictionary();
+    var hasNamed = false;
+    for (var i = 0; i < recordNames.length; i++) {
+      var nm = normalizeText(recordNames[i]);
+      if (nm !== '' && getScanDirection(nm) === 0) {
+        namedSet[nm.toLowerCase()] = true;
+        hasNamed = true;
+      }
+    }
+    if (!hasNamed) return out;
+    var stats = dictionary();
+    var lastNamed = null;
+    for (var j = 0; j < recordNames.length; j++) {
+      var recName = normalizeText(recordNames[j]);
+      if (recName === '') continue;
+      if (getScanDirection(recName) === 0) {
+        lastNamed = recName.toLowerCase();
+        continue;
+      }
+      if (isUnnamedSystemName(recName)) continue;
+      var pfx = systemFollowerPrefixOf(recName);
+      if (!pfx) continue;
+      var pk = pfx.toLowerCase();
+      if (!stats[pk]) stats[pk] = { count: 0, afterNamed: dictionary() };
+      stats[pk].count++;
+      if (lastNamed !== null) stats[pk].afterNamed[lastNamed] = true;
+    }
+    var keys = Object.keys(stats);
+    for (var k = 0; k < keys.length; k++) {
+      var key = keys[k];
+      if (owns(namedSet, key)) continue;
+      var afterCount = Object.keys(stats[key].afterNamed).length;
+      if (afterCount >= 2 || (afterCount === 1 && keys.length === 1 && stats[key].count >= 2)) {
+        out[key] = true;
+      }
+    }
+    return out;
+  }
+
+  function isSystemFollowerName(name, followerPrefixes) {
+    if (isUnnamedSystemName(name)) return true;
+    if (!followerPrefixes) return false;
+    var pfx = systemFollowerPrefixOf(name);
+    return !!(pfx && owns(followerPrefixes, pfx.toLowerCase()));
+  }
+
   /** v1.1-I3：多模板并存检测（预览触发用）——逐名命中模板库；
    *  single=全部命中同一模板（高置信）；mix=命中 ≥2 种模板；none=存在不命中（低置信/混杂）。 */
   function detectNameTemplateMix(names) {
@@ -663,7 +736,7 @@
    *  载入新文件时清空；本层不做跨文件推断。null=无决策（走顺序切组默认）。 */
   var plainGroupMap = null;
   function setPlainGroupMap(m) {
-    plainGroupMap = (m && typeof m === 'object' && Object.keys(m).length) ? m : null;
+    plainGroupMap = copyMap(m);
   }
   function getPlainGroupMap() { return plainGroupMap ? JSON.parse(JSON.stringify(plainGroupMap)) : null; }
   /** R10-5：宽表分支的 nameManualMap 键空间守卫。
@@ -674,7 +747,7 @@
   function manualMapForPlain(fileNameSet) {
     if (!nameManualMap || !fileNameSet) return null;
     var keys = Object.keys(nameManualMap);
-    for (var i = 0; i < keys.length; i++) { if (!fileNameSet[keys[i]]) return null; }
+    for (var i = 0; i < keys.length; i++) { if (!ownValue(fileNameSet, keys[i])) return null; }
     return nameManualMap;
   }
   /** R10-5：由记录集解析宽表可用的名称映射——条件名集合 = 顺序切组名（condFixedName）∪ 位置级决策目标名 */
@@ -682,7 +755,7 @@
     var set = null;
     for (var i = 0; i < records.length; i++) {
       if (records[i].condFixedName === undefined) continue;
-      if (!set) set = {};
+      if (!set) set = dictionary();
       set[records[i].condFixedName] = true;
     }
     if (!set) return null; // 非宽表（无位置条件名）→ 本文件不适用键空间守卫
@@ -833,7 +906,7 @@
   }
 
   function setNameManualMap(map) {
-    nameManualMap = (map && typeof map === 'object' && Object.keys(map).length) ? map : null;
+    nameManualMap = copyMap(map);
   }
   function getNameManualMap() { return nameManualMap ? JSON.parse(JSON.stringify(nameManualMap)) : null; }
   function loadNameManualMapFromStorage() {
@@ -981,7 +1054,7 @@
     for (var i = 0; i < starts.length; i++) {
       names.push(normalizeText((grid[nameRow] || [])[starts[i]]));
     }
-    var used = {}, out = new Array(starts.length);
+    var used = dictionary(), out = new Array(starts.length);
     function flushGroup(a, b) {
       var base = names[a] !== '' ? names[a] : ('Cond-' + (a + 1));
       used[base] = (used[base] || 0) + 1;
@@ -1046,7 +1119,6 @@
      * 段边界：下一段的 [Information]（首通道组）行——记录区在本段表头之后、下一段通道区之前。 */
     var headers = findAllParamHeaderRows(grid);
     if (!headers.length) return null;
-    var maxCol = grid[0] ? grid[0].length : 0;
     /* 全网格段边界：每段通道区首行 = 首通道组 [Information] 行（c0 组必在段首；每行只查 col0） */
     var segInfoRows = [];
     for (var ri = 0; ri < grid.length; ri++) {
@@ -1069,6 +1141,12 @@
         if (segInfoRows[qr] > headerRow) { segEnd = segInfoRows[qr] - 1; break; }
       }
       if (nextHeader - 1 < segEnd) segEnd = nextHeader - 1;
+
+      // 每段独立取宽度；前导空行、较窄的首行和后续较宽段都不能截断通道。
+      var maxCol = 0;
+      for (var wr = segStart; wr < headerRow; wr++) {
+        if ((grid[wr] || []).length > maxCol) maxCol = grid[wr].length;
+      }
 
       /* ---- 5.4 原始通道识别（段内） ---- */
       var segChannels = [];
@@ -1137,6 +1215,7 @@
           else if (fname === 'light intensity (sun)') ch.lightSun = toNumber(grid[r6][ch.startCol + 1]);
         }
       }
+      var segChannelStart = channels.length;
       channels = channels.concat(segChannels);
 
       /* ---- 参数记录（段内；map 用本段表头，列布局不同的拼接段各自映射） ---- */
@@ -1162,6 +1241,7 @@
         var rec = {
           row: r4,
           pos: records.length,
+          channelIndex: records.length - segRecStart < segChannels.length ? segChannelStart + records.length - segRecStart : -1,
           name: name,
           dir: dir,
           jvDirAssigned: jvDirAssigned,
@@ -1204,7 +1284,7 @@
     }
 
     /* ---- 4.6 + 5.5 条件分组与正反扫配对（改动 1：落单降级为单方向器件） ---- */
-    var conditions = [], conditionMap = {}, pendingForward = [];
+    var conditions = [], conditionMap = dictionary(), pendingForward = [];
     var stats = { conditionCount: 0, validDeviceCount: 0, paramRecordCount: records.length, channelCount: channels.length, unmatched: 0, anomaly: physOut + dirInvalid, areaFallback: 0, noRawData: 0, singleDir: 0 }; // P3/P4：异常初值并入；后续 HI/配对累加点均为 += 叠加不受影响
     var current = null;
     // R2：容器语义状态机——最近命名条件键（followers 归属）；与 current 同步维护（条件建立分支更新）。
@@ -1222,6 +1302,7 @@
         HI: null,
         fwdRow: fwdRec ? fwdRec.row : -1, fwdPos: fwdRec ? fwdRec.pos : -1,
         revRow: revRec ? revRec.row : -1, revPos: revRec ? revRec.pos : -1,
+        recordIds: (fwdRec ? ['raw-record:' + fwdRec.pos] : []).concat(revRec ? ['raw-record:' + revRec.pos] : []),
         userEff: null,
         fwd: null, rev: null
       };
@@ -1254,6 +1335,46 @@
           current.maxDeviceIndex = current.devices.length - 1;
         }
       }
+    }
+
+    /** 显式通道（以及用户声明的扫描序号）优先配对；同身份重复测量保留原有栈顺序。
+     * 没有显式身份的命名首条仍可与其后系统反扫配对，保留旧容器语义。 */
+    function scanIdentity(rec) {
+      var name = systemNameCore(rec.name), channel = null, sequence = [];
+      if (nameRules && nameRules.ch) {
+        try {
+          var match = new RegExp(nameRules.ch).exec(name);
+          if (match) channel = match.length > 1 && match[1] !== undefined ? match[1] : match[0];
+        } catch (e) { /* 无效自定义通道规则回退标准结构 */ }
+      }
+      if (channel === null && !nameRules && guidedRule) {
+        var blocks = splitNameBlocks(rec.name), channelParts = [];
+        guidedRule.parts.forEach(function (part) {
+          var block = blocks[part.blockIndex];
+          if (!block) return;
+          if (part.role === 'channel') channelParts.push(block.text);
+          else if (part.role === 'seq') sequence.push(block.text);
+        });
+        if (channelParts.length) channel = JSON.stringify(channelParts);
+      }
+      if (channel === null) {
+        // 裸 CH_Ref(n) 的 n 也可表示递增扫描计数；只有带方向的标准结构才明确声明通道身份。
+        // 裸编号需要用户 channel 规则明确声明后才参与身份配对，否则保留容器的顺序语义。
+        var cm = /\bCH_Ref\.(?:Forward|Reverse)\((\d+)\)/i.exec(name);
+        if (cm) channel = cm[1];
+      }
+      return channel === null ? null : JSON.stringify([String(channel), sequence]);
+    }
+
+    function takeForward(rec) {
+      var identity = scanIdentity(rec), fallback = -1;
+      if (identity === null) return pendingForward.length ? pendingForward.pop() : null;
+      for (var pi = pendingForward.length - 1; pi >= 0; pi--) {
+        var candidate = scanIdentity(pendingForward[pi]);
+        if (candidate === identity) return pendingForward.splice(pi, 1)[0];
+        if (candidate === null && fallback < 0) fallback = pi;
+      }
+      return fallback >= 0 ? pendingForward.splice(fallback, 1)[0] : null;
     }
 
     /* v1.2-I1 多源合一（优先级从高到低）：nameRules（正则）> guided（块规则对象）> manual（v1.1 行级映射）> 自动推断模板 > 旧行为。
@@ -1298,10 +1419,11 @@
 
     // R10-5：宽表名称映射的键空间守卫（一次性解析；全键命中本文件条件名集合才认）
     var ctxPlainMap = plainManualMapFor(records);
+    var followerPrefixes = detectSystemFollowerPrefixes(records.map(function (r) { return r.name; }));
     for (var ri = 0; ri < records.length; ri++) {
       var rec = records[ri];
       // R1：唯一键判定（resolveConditionKey——从原内嵌 ck 链提取，行为等价）
-      var rk = resolveConditionKey(rec, { mode: clusterMode, nameManualMap: nameManualMap, nameManualMapPlain: ctxPlainMap });
+      var rk = resolveConditionKey(rec, { mode: clusterMode, nameManualMap: nameManualMap, nameManualMapPlain: ctxPlainMap, followerPrefixes: followerPrefixes });
       var ck = rk.key;
       var isSysGuided = rk.sys;
       if (rec.name !== '' && (rec.dir === 0 || ck !== null || clusterMode === 'user' || (clusterMode === 'guided' && !isSysGuided) || rec.jvDirAssigned === true)) {
@@ -1326,7 +1448,8 @@
       if (rec.dir === 1) {
         pendingForward.push(rec);
       } else if (rec.dir === -1) {
-        if (pendingForward.length === 0) {
+        var fwd = takeForward(rec);
+        if (!fwd) {
           // 落单反扫 → 单方向器件（dir:'rev'）
           var revDev = buildDevice(null, rec, 'rev');
           current.devices.push(revDev);
@@ -1337,7 +1460,6 @@
           }
           continue;
         }
-        var fwd = pendingForward.pop();
         var rev = rec;
         var device = buildDevice(fwd, rev, 'both');
         current.devices.push(device);
@@ -1359,8 +1481,12 @@
       var cond = conditions[ci];
       for (var di = 0; di < cond.devices.length; di++) {
         var dev = cond.devices[di];
-        var fwdCh = dev.fwdPos >= 0 && dev.fwdPos < channels.length ? channels[dev.fwdPos] : null;
-        var revCh = dev.revPos >= 0 && dev.revPos < channels.length ? channels[dev.revPos] : null;
+        var fr = dev.fwdPos >= 0 ? records[dev.fwdPos] : null;
+        var rr = dev.revPos >= 0 ? records[dev.revPos] : null;
+        var fwdChannelIndex = fr && fr.channelIndex !== undefined ? fr.channelIndex : dev.fwdPos;
+        var revChannelIndex = rr && rr.channelIndex !== undefined ? rr.channelIndex : dev.revPos;
+        var fwdCh = fwdChannelIndex >= 0 ? channels[fwdChannelIndex] : null;
+        var revCh = revChannelIndex >= 0 ? channels[revChannelIndex] : null;
         dev.fwd = { points: fwdCh ? fwdCh.jv : [], area: fwdCh && isNum(fwdCh.area) ? fwdCh.area : null };
         dev.rev = { points: revCh ? revCh.jv : [], area: revCh && isNum(revCh.area) ? revCh.area : null };
         // t10（P2-2）：协议元数据关联（反扫优先，回退正扫）——条件级协议一致性检查用
@@ -1371,8 +1497,6 @@
           dev.stepV = proto.stepV; dev.delayMs = proto.delayMs; dev.tempDegC = proto.tempDegC; dev.lightSun = proto.lightSun;
         }
         // V2/V1 等效电路：Rs/Rsh（反扫优先，与 PCE 取数方向一致；缺失 NaN）
-        var fr = dev.fwdPos >= 0 && records[dev.fwdPos] ? records[dev.fwdPos] : null;
-        var rr = dev.revPos >= 0 && records[dev.revPos] ? records[dev.revPos] : null;
         var fRs = fr ? fr.rs : NaN, fRsh = fr ? fr.rsh : NaN;
         var rRs = rr ? rr.rs : NaN, rRsh = rr ? rr.rsh : NaN;
         dev.rs = isNum(rRs) ? rRs : fRs;
@@ -1380,12 +1504,6 @@
         // t8-2：方向级 Rs/Rsh（每通道参数表行各自有值）——正扫修正/展示用正扫自己的值
         if (fr) { dev.fwd.rs = fRs; dev.fwd.rsh = fRsh; }
         if (rr) { dev.rev.rs = rRs; dev.rev.rsh = rRsh; }
-        // t9（专家审阅 P0-1）：面积归一化 Rs/Rsh = 原始值 × 器件面积（若仪器给的是绝对 Ω）
-        // 面积取该器件有效面积（反扫优先，回退正扫）；审阅实测：本批 A=0.0625 cm²，Rs·A 中位≈1.94 Ω·cm²
-        var devA = isNum(dev.rev && dev.rev.area) ? dev.rev.area : (isNum(dev.fwd && dev.fwd.area) ? dev.fwd.area : NaN);
-        dev.area = devA; // 器件级面积（供展示/归一化口径）
-        dev.rsArea = isNum(dev.rs) && isNum(devA) ? dev.rs * devA : NaN;
-        dev.rshArea = isNum(dev.rsh) && isNum(devA) ? dev.rsh * devA : NaN;
         // Area 回退：通道块无 Area → 用参数记录 Area（单方向器件仅回退存在的方向）
         if (dev.fwdPos >= 0 && !isNum(dev.fwd.area)) {
           if (isNum(records[dev.fwdPos] && records[dev.fwdPos].area)) dev.fwd.area = records[dev.fwdPos].area;
@@ -1395,6 +1513,11 @@
           if (isNum(records[dev.revPos] && records[dev.revPos].area)) dev.rev.area = records[dev.revPos].area;
           stats.areaFallback++;
         }
+        // 先完成各方向 Area 回退，再统一派生器件级面积和面积归一化电阻。
+        var devA = isNum(dev.rev.area) ? dev.rev.area : (isNum(dev.fwd.area) ? dev.fwd.area : NaN);
+        dev.area = devA;
+        dev.rsArea = isNum(dev.rs) && isNum(devA) ? dev.rs * devA : NaN;
+        dev.rshArea = isNum(dev.rsh) && isNum(devA) ? dev.rsh * devA : NaN;
         // 器件参数 Area 回退（单方向 rev 器件无 revArea 属正常，不计 anomaly）
         if (dev.revPos >= 0 && !isNum(dev.revArea)) {
           if (isNum(records[dev.revPos] && records[dev.revPos].area)) dev.revArea = records[dev.revPos].area;
@@ -1406,7 +1529,7 @@
     // R10：宽表变体后处理——① 条件附带「块清单」（位置+块名，供条件面板把容器拆成独立块条件）；
     //   ② 器件来源标注（记录原条件名 ≠ 所属条件名 → srcCond，合并后详情表可见来源）
     if (hasCondFixed) {
-      var posGroup = {}, posLabel = {};
+      var posGroup = dictionary(), posLabel = dictionary();
       for (var __pi = 0; __pi < records.length; __pi++) {
         var __pr = records[__pi];
         if (__pr.condFixedName === undefined) continue;
@@ -1414,7 +1537,7 @@
         if (__pr.plainBlockName !== undefined && __pr.plainBlockName !== '') posLabel[__pr.pos] = __pr.plainBlockName;
       }
       conditions.forEach(function (c) {
-        var seenPos = {}, blocks = [], srcSet = {}, srcN = 0;
+        var seenPos = dictionary(), blocks = [], srcSet = dictionary(), srcN = 0;
         c.devices.forEach(function (d) {
           var cand = [d.fwdPos, d.revPos];
           for (var q = 0; q < cand.length; q++) {
@@ -1443,6 +1566,8 @@
     }
     // 无法输出原始数据的通道数
     stats.noRawData = channels.filter(function (c) { return !c.isValid; }).length;
+    // 没有对应通道的参数记录也必须报告；它们不能借用后段的曲线或隐身于统计。
+    stats.noRawData += records.filter(function (rec) { return rec.channelIndex === -1; }).length;
 
     // P1：空壳文件守卫——只有表头行/全部通道无 JV 数据（conditions 为空）按「无法解析」处理，
     // 避免 0 条件走成功路径显示绿色「解析完成」却无任何图表（E02/E23/E39）
@@ -1457,6 +1582,9 @@
       // v1.1-I3：解析预览（原名/模板/主键/通道/方向；>40 记录才附）——变体（位置切组）不适用名称预览，
       // 置 null 走「事实源=当前 conditions」重建（分组面板即解析后的正确分组）
       namePreview: hasCondFixed ? null : buildNamePreview(records),
+      // 原始记录名称事实源：位置与 fwdPos/revPos 一致，不受预览阈值和当前分组影响。
+      recordNames: records.map(function (record) { return record.name; }),
+      systemFollowerPrefixes: followerPrefixes,
       plainFixed: hasCondFixed // R10：宽表变体标记（顺序切组数据——分组面板走条件级/位置级决策）
     };
   }
@@ -1519,6 +1647,7 @@
       if (curDevices === null) continue;
       if (/^\d+$/.test(d0)) {
         curDevices.push({
+          row: r2,
           voc: toNumber(row2[1]),
           jsc: toNumber(row2[2]),
           ff: toNumber(row2[3]),
@@ -1578,6 +1707,7 @@
       var devList = (blocks[k2] || []).map(function (d) {
         return {
           dir: 'both', // 处理后 CSV 均为反扫参数（配对器件口径）
+          recordIds: ['processed-row:' + d.row],
           revVoc: d.voc, revJsc: d.jsc, revFF: d.ff, revEff: d.revEff,
           HI: d.hi, userEff: null, fwd: null, rev: null
         };
@@ -1656,7 +1786,7 @@
       applied = { source: 'guided', id: 'guider.rule', signature: 'blocks:' + gR.parts.map(function (p) { return p.role + '@' + p.blockIndex; }).join(',') };
     } else if (mM) {
       var mh = 0;
-      for (var j = 0; j < records.length; j++) { if (mM[records[j].name] !== undefined) mh++; }
+      for (var j = 0; j < records.length; j++) { if (ownValue(mM, records[j].name) !== undefined) mh++; }
       if (mh && mh === records.length) { mode = 'manual'; applied = { source: 'manual', id: 'user.manual', signature: '(preview map)' }; }
     }
     if (!mode && records.length > 40) {
@@ -1678,11 +1808,12 @@
     var pr = parseRawRecords(grid);
     if (!pr) return null;
     var rm = resolveMode(pr.records, rules);
-    var groups = [], byKey = {};
+    var followerPrefixes = detectSystemFollowerPrefixes(pr.records.map(function (r) { return r.name; }));
+    var groups = [], byKey = dictionary();
     var keyOrder = [];
     var lastNamed = null;
     pr.records.forEach(function (rec, ri) {
-      var rk = resolveConditionKey(rec, { mode: rm.mode, nameManualMap: rm.nameManualMap, nameManualMapPlain: rm.nameManualMapPlain, guidedRule: rm.guidedRule });
+      var rk = resolveConditionKey(rec, { mode: rm.mode, nameManualMap: rm.nameManualMap, nameManualMapPlain: rm.nameManualMapPlain, guidedRule: rm.guidedRule, followerPrefixes: followerPrefixes });
       var gKey = rk.key;
       // 复刻组装器的「进条件分支」键判定（L1027-1032）：ck 为 null 时，dir=0（新命名）→ 全文小写键；其余回退容器
       if (gKey === null && rec.name !== '' && (rec.dir === 0 || rm.mode === 'user' || (rm.mode === 'guided' && !rk.sys) || rec.jvDirAssigned === true)) {
@@ -1718,14 +1849,33 @@
     return r;
   }
 
-  function parseFile(text, fileName) {
-    var grid = parseText(text, fileName);
-    return parseGrid(grid, fileName);
+  function parseFile(text, fileName, opts) {
+    var previousPlainMap = plainGroupMap;
+    var hasPlainContext = owns(opts, 'plainGroupMap');
+    try {
+      if (hasPlainContext) setPlainGroupMap(opts.plainGroupMap);
+      var grid = parseText(text, fileName);
+      return parseGrid(grid, fileName);
+    } finally {
+      if (hasPlainContext) plainGroupMap = previousPlainMap;
+    }
+  }
+
+  /** v1 存档可能没有 recordNames；只重取原始记录，不组装条件、不读取或改变分组规则。 */
+  function getRecordNames(data) {
+    if (!data) return [];
+    if (Array.isArray(data.recordNames)) return data.recordNames.slice();
+    if (typeof data.rawText !== 'string') return [];
+    var records = parseRawRecords(parseText(data.rawText, data.fileName || ''));
+    if (!records) return [];
+    data.recordNames = records.records.map(function (record) { return record.name; });
+    return data.recordNames.slice();
   }
 
   /* ========== 导出（浏览器挂 window，Node 挂 globalThis） ========== */
   global.JVParser = {
     parseFile: parseFile,
+    getRecordNames: getRecordNames,
     parseText: parseText,
     parseGrid: parseGrid,
     decodeBufferText: decodeBufferText,
@@ -1749,6 +1899,8 @@
     inferNameTemplate: inferNameTemplate,
     nameClusterKey: nameClusterKey,
     isUnnamedSystemName: isUnnamedSystemName,
+    detectSystemFollowerPrefixes: detectSystemFollowerPrefixes,
+    isSystemFollowerName: isSystemFollowerName,
     setNameRules: setNameRules,
     getNameRules: getNameRules,
     loadNameRulesFromStorage: loadNameRulesFromStorage,

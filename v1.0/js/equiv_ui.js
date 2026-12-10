@@ -20,6 +20,7 @@
 
   var instances = [];        // 当前打开的图表实例（关闭时统一 dispose）
   var lastConditions = [];   // 最近一次渲染的勾选条件（Base 变更重渲染用）
+  var baseName = '';         // UI、PDF 与会话存档共用的 Base 选择
 
   /* ---------- t5：4 图独立格式（localStorage 'jv_equiv_style' 持久化；与主图 ⚙ 格式并存） ----------
    * 通过 buildBoxplotOption 的 opts.styleNs 传入「主图 single 样式 + equiv 覆盖」合并对象，
@@ -33,19 +34,35 @@
     boxWidthMin: 55, boxWidthMax: 68, // 箱体宽度
     boxFillAlpha: 0.45,    // 箱体填充透明度
     boxBorderWidth: 2,     // 箱体描边粗细(px)
-    xLabelGap: 0, yLabelGap: 0, // 横纵标签间距（0=默认）
-    xLabelRotate: 0,       // X 标签旋转（0=按条件数自动）
-    xLabelOffset: 0        // X 轴横向偏移（旋转标签与箱体视觉对齐）
+    xLabelGap: 8, yLabelGap: 8, // 横纵标签间距（px）
+    xLabelRotate: null,    // X 标签旋转（null=按条件数自动，0=水平，正负为旋转角）
+    xLabelOffset: 0        // X 轴横向偏移（px）
   };
   var equivStyle = Object.assign({}, DEF_STYLE);
+  var STYLE_LIMITS = { tickFontSize: [8, 28], xTickFontSize: [8, 28], yTickFontSize: [8, 28], titleFontSize: [10, 32], axisLineWidth: [0.5, 4], boxWidthMin: [15, 80], boxWidthMax: [20, 96], boxFillAlpha: [0.05, 1], boxBorderWidth: [0.5, 4], xLabelGap: [0, 30], yLabelGap: [0, 30], xLabelRotate: [-90, 90], xLabelOffset: [-60, 60] };
+  function applyStyleValues(s) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return;
+    Object.keys(STYLE_LIMITS).forEach(function (k) {
+      var v = s[k], range = STYLE_LIMITS[k];
+      if (k === 'xLabelRotate' && v === null) { equivStyle[k] = null; return; }
+      if (isNum(v) && v >= range[0] && v <= range[1]) equivStyle[k] = v;
+    });
+    if ((!s.styleVersion || s.styleVersion < 2)) {
+      if (s.xLabelRotate === 0) equivStyle.xLabelRotate = null;
+      else if (isNum(s.xLabelRotate) && s.xLabelRotate > 0) equivStyle.xLabelRotate = -s.xLabelRotate;
+      if (s.xLabelGap === 0) equivStyle.xLabelGap = 8;
+      if (s.yLabelGap === 0) equivStyle.yLabelGap = 8;
+    }
+    if (equivStyle.boxWidthMax < equivStyle.boxWidthMin) equivStyle.boxWidthMax = equivStyle.boxWidthMin;
+  }
   function loadStyle() {
     try {
       var s = JSON.parse(localStorage.getItem('jv_equiv_style'));
-      if (s && typeof s === 'object') equivStyle = Object.assign({}, DEF_STYLE, s);
+      applyStyleValues(s);
     } catch (e) { /* 忽略损坏存档 */ }
   }
   function saveStyle() {
-    try { localStorage.setItem('jv_equiv_style', JSON.stringify(equivStyle)); } catch (e) {}
+    try { localStorage.setItem('jv_equiv_style', JSON.stringify(Object.assign({ styleVersion: 2 }, equivStyle))); } catch (e) {}
   }
   /** 主图 single 样式深拷贝 + equiv 覆盖 → buildBoxplotOption(styleNs) */
   function equivMergedStyle() {
@@ -55,6 +72,7 @@
       var v = s[k];
       base[k] = (v && typeof v === 'object' && !Array.isArray(v)) ? JSON.parse(JSON.stringify(v)) : v;
     });
+    base.layout = { padLeft: 70, padRight: 18, padTop: 12, padBottom: 62 };
     return Object.assign(base, equivStyle);
   }
 
@@ -71,7 +89,7 @@
   /** 条件色（主图调色板/condColors，供图外元素用） */
   function condColor(i, cond) {
     var ck = cond.displayName || cond.name;
-    if (C && C.chartStyle && C.chartStyle.condColors && C.chartStyle.condColors[ck]) {
+    if (C && C.chartStyle && C.chartStyle.condColors && Object.prototype.hasOwnProperty.call(C.chartStyle.condColors, ck) && typeof C.chartStyle.condColors[ck] === 'string') {
       return C.chartStyle.condColors[ck];
     }
     if (C && C.paletteColor) return C.paletteColor(i);
@@ -86,23 +104,17 @@
   /** t4-2：为 4 张分布图预处理每器件 _n / _j0（log₁₀）缓存，charts.paramOf 直接读取。
    *  已缓存则跳过；fit 失败置 NaN（对应参数不入统计）。
    *  t8/t9：Rs 修正开关或温度变化时清缓存重建（缓存挂在 device 上，必须随口径失效）。 */
-  var cachedKey = '';
   function prepareDevices(conditions) {
     var want = rsCorrect();
     var wantT = tempK();
     var key = (want ? '1' : '0') + ':' + wantT;
-    if (cachedKey !== key) {
-      (conditions || []).forEach(function (c) {
-        (c.devices || []).forEach(function (d) { d._n = undefined; d._j0 = undefined; });
-      });
-      cachedKey = key;
-    }
     (conditions || []).forEach(function (c) {
       (c.devices || []).forEach(function (d) {
-        if (d._n !== undefined && d._j0 !== undefined) return;
+        if (d._equivFitKey === key && d._n !== undefined && d._j0 !== undefined) return;
         var f = (global.JVFit && global.JVFit.fitDevice) ? global.JVFit.fitDevice(d, { rsCorrect: want, temperatureK: wantT }) : null;
         d._n = f && isNum(f.n) ? f.n : NaN;
         d._j0 = f && isNum(f.J0) && f.J0 > 0 ? Math.log10(f.J0) : NaN;
+        d._equivFitKey = key;
       });
     });
   }
@@ -156,6 +168,14 @@
   }
 
   /** Base 条件下拉（默认第一个条件） */
+  function selectedBase(conditions) {
+    var selected = conditions.length ? conditions[0] : null;
+    (conditions || []).forEach(function (c) {
+      if (global.JVMain && global.JVMain.getPref && global.JVMain.getPref(c).first) selected = c;
+    });
+    (conditions || []).forEach(function (c) { if ((c.displayName || c.name) === baseName) selected = c; });
+    return selected;
+  }
   function renderBaseSelect(conditions) {
     var sel = $('equiv-base');
     if (!sel) return;
@@ -166,56 +186,96 @@
       o.textContent = c.displayName || c.name;
       sel.appendChild(o);
     });
-    sel.selectedIndex = 0;
+    var selected = selectedBase(conditions);
+    if (selected) { baseName = selected.displayName || selected.name; sel.value = baseName; }
   }
 
   /** t7：迟滞差阈值（面板 slider 可调，持久化）——t10（P1-3）：拆分为 Δn 主阈值与 Δlog₁₀J₀ 辅助阈值 */
+  var nDeltaValue = null, j0logDeltaValue = null;
   function hystDelta() {
     try {
       var v = parseFloat(localStorage.getItem('jv-equiv-hyst-delta'));
       if (isFinite(v) && v > 0) return Math.round(v * 100) / 100;
     } catch (e) { /* 无 localStorage 则用默认 */ }
-    return 0.5;
+    return A.DEFAULTS.N_DELTA;
   }
   function nDelta() {
+    if (nDeltaValue != null) return nDeltaValue;
     try {
       var v = parseFloat(localStorage.getItem('jv-equiv-n-delta'));
-      if (isFinite(v) && v > 0) return Math.round(v * 100) / 100;
+      if (isFinite(v) && v >= 0.1 && v <= 1) nDeltaValue = Math.round(v * 100) / 100;
     } catch (e) { /* 忽略 */ }
-    return hystDelta(); // 兼容旧键（t7 的 jv-equiv-hyst-delta）
+    if (nDeltaValue == null) nDeltaValue = Math.max(0.1, Math.min(1, hystDelta()));
+    return nDeltaValue; // 兼容旧键（t7 的 jv-equiv-hyst-delta）
   }
   function setNDelta(v) {
+    nDeltaValue = v;
     try { localStorage.setItem('jv-equiv-n-delta', String(v)); } catch (e) { /* 忽略 */ }
   }
   function j0logDelta() {
+    if (j0logDeltaValue != null) return j0logDeltaValue;
     try {
       var v = parseFloat(localStorage.getItem('jv-equiv-j0log-delta'));
-      if (isFinite(v) && v > 0) return Math.round(v * 100) / 100;
+      if (isFinite(v) && v >= 0.2 && v <= 2) j0logDeltaValue = Math.round(v * 100) / 100;
     } catch (e) { /* 忽略 */ }
-    return 1.0; // t10：Δlog₁₀J₀ 辅助阈值默认 1.0（=J₀ 差 10 倍）
+    if (j0logDeltaValue == null) j0logDeltaValue = A.DEFAULTS.J0LOG_DELTA;
+    return j0logDeltaValue;
   }
   function setJ0logDelta(v) {
+    j0logDeltaValue = v;
     try { localStorage.setItem('jv-equiv-j0log-delta', String(v)); } catch (e) { /* 忽略 */ }
   }
 
   /** t8：Rs 修正开关（默认关——实测本批数据对数线性窗口内未修正 r² 最优） */
   function rsCorrect() {
-    try { return localStorage.getItem('jv-equiv-rs-correct') === '1'; } catch (e) { return false; }
+    return !!(global.JVFit && global.JVFit.getOptions().rsCorrect);
   }
   function setRsCorrect(v) {
-    try { localStorage.setItem('jv-equiv-rs-correct', v ? '1' : '0'); } catch (e) { /* 忽略 */ }
+    if (global.JVFit) global.JVFit.setOptions({ rsCorrect: v });
+    refreshCorrelation();
   }
 
   /** t9（P2-3）：测试温度（K，默认 300），影响 n 提取（kT/q 随温度） */
   function tempK() {
-    try {
-      var v = parseFloat(localStorage.getItem('jv-equiv-temp-k'));
-      if (isFinite(v) && v >= 200 && v <= 400) return v;
-    } catch (e) { /* 默认 */ }
-    return 300;
+    return global.JVFit ? global.JVFit.getOptions().temperatureK : 300;
   }
   function setTempK(v) {
-    try { localStorage.setItem('jv-equiv-temp-k', String(v)); } catch (e) { /* 忽略 */ }
+    if (global.JVFit) global.JVFit.setOptions({ temperatureK: v });
+    refreshCorrelation();
+  }
+  function refreshCorrelation() {
+    if (typeof document === 'undefined') return;
+    var modal = $('corr-modal');
+    if (modal && !modal.hidden && global.JVCorrUI) global.JVCorrUI.refreshView();
+  }
+
+  function getSettings() {
+    return { temperatureK: tempK(), rsCorrect: rsCorrect(), nDelta: nDelta(), j0logDelta: j0logDelta(), style: Object.assign({}, equivStyle), baseName: baseName };
+  }
+  function getDefaultSettings() {
+    var options = global.JVFit.getDefaultOptions();
+    return { temperatureK: options.temperatureK, rsCorrect: options.rsCorrect, nDelta: A.DEFAULTS.N_DELTA, j0logDelta: A.DEFAULTS.J0LOG_DELTA, style: Object.assign({}, DEF_STYLE), baseName: '' };
+  }
+  function applySettings(settings) {
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return getSettings();
+    if (global.JVFit) global.JVFit.setOptions(settings);
+    if (isNum(settings.nDelta) && settings.nDelta >= 0.1 && settings.nDelta <= 1) setNDelta(settings.nDelta);
+    if (isNum(settings.j0logDelta) && settings.j0logDelta >= 0.2 && settings.j0logDelta <= 2) setJ0logDelta(settings.j0logDelta);
+    if (typeof settings.baseName === 'string') baseName = settings.baseName;
+    applyStyleValues(settings.style);
+    saveStyle();
+    // 每器件缓存按设置键失效；显式清除已知对象，恢复存档后也不会复用旧值。
+    var data = global.JVMain && global.JVMain.currentData ? global.JVMain.currentData() : null;
+    var conditions = data && data.conditions ? data.conditions : lastConditions;
+    (conditions || []).forEach(function (c) { (c.devices || []).forEach(function (d) { delete d._equivFitKey; delete d._n; delete d._j0; }); });
+    if (typeof document !== 'undefined') {
+      var panel = $('equiv-format-panel');
+      if (panel) panel.innerHTML = '';
+      var modal = $('equiv-modal');
+      if (modal && !modal.hidden && lastConditions.length) { renderBaseSelect(lastConditions); dispose(); renderCharts(lastConditions); renderCards(lastConditions); }
+    }
+    refreshCorrelation();
+    return getSettings();
   }
 
   /** t7：双方向子信息（n/J₀ 主值=正反扫平均；显示方向差与迟滞差，迟滞大加 ⚠）
@@ -289,6 +349,8 @@
       if (st.fitTotal > 0) {
         var gc = st.gradeCounts || { A: 0, B: 0, C: 0 };
         html += '<div class="equiv-dirinfo">' + (cardEn ? 'Fit coverage: ' + st.fitOk + '/' + st.fitTotal + ' devices · grades A/B/C=' + gc.A + '/' + gc.B + '/' + gc.C + ' · J₀ reliable (A)=' + st.j0Confident + (st.windowSensitiveCount ? ' · window-sensitive=' + st.windowSensitiveCount : '') : '拟合覆盖：' + st.fitOk + '/' + st.fitTotal + ' 台 · 质量 A/B/C=' + gc.A + '/' + gc.B + '/' + gc.C + ' · J₀ 可信(A级)=' + st.j0Confident + (st.windowSensitiveCount ? ' · 窗口敏感=' + st.windowSensitiveCount : '')) + '</div>';
+        html += '<div class="equiv-dirinfo">' + (cardEn ? 'Statistics retain all available fits; summary grade reflects the poorer contributing direction. Grade C: trend only.' : '统计保留全部可用拟合；汇总质量取参与方向的较差等级，C 级仅作趋势。') + '</div>';
+        if (rsCorrect()) html += '<div class="equiv-dirinfo">' + (cardEn ? 'Rs correction applied: ' + st.rsCorrectionAppliedDirections + '/' + st.rsCorrectionTotalDirections + ' fitted directions (requires valid Rs × area).' : '实际 Rs 修正：' + st.rsCorrectionAppliedDirections + '/' + st.rsCorrectionTotalDirections + ' 个拟合方向（需有效 Rs × 面积）。') + '</div>';
       }
       // 冒烟发现：叠层/高 Voc 数据拟合可能全部失败且无提示——补明确提示
       if (st.fitTotal > 0 && st.fitOk === 0) {
@@ -331,7 +393,11 @@
     var an = A.analyze(statsFor(cond), baseStats || null, { N_DELTA: nd, J0LOG_DELTA: j0logDelta() });
     var mvEn = (typeof I18N !== 'undefined' && I18N.getLang() === 'en'); // i18n：PDF 摘要表「主要判定」缩写
     var warns = an.verdicts.filter(function (v) { return v.level === 'warn'; }).map(function (v) { return v.key; });
-    if (!warns.length) return mvEn ? '✓ Healthy' : '✓ 健康';
+    if (!warns.length) {
+      if (!an.complete) return (mvEn ? 'Unassessed: ' : '未评估：') + an.missingKeys.join('/');
+      if (an.lowQualityFit) return mvEn ? 'n/J₀: grade-C trend only' : 'n/J₀ 含C级，仅趋势';
+      return mvEn ? '✓ Below warning thresholds' : '✓ 未触发警戒阈值';
+    }
     var label = [];
     if (warns.indexOf('rsh') >= 0) label.push(mvEn ? 'leakage' : '漏电');
     if (warns.indexOf('rs') >= 0) label.push(mvEn ? 'series-R' : '串联');
@@ -345,10 +411,7 @@
   function buildSummaryTable(conditions) {
     if (!conditions || !conditions.length) return null;
     var cardEnT = (typeof I18N !== 'undefined' && I18N.getLang() === 'en'); // i18n：PDF 摘要表头（引用修复：此前误用 renderCards 局部 cardEn）
-    var baseCond = conditions[0];
-    if (global.JVMain && global.JVMain.getPref) {
-      conditions.forEach(function (c) { if (global.JVMain.getPref(c).first) baseCond = c; });
-    }
+    var baseCond = selectedBase(conditions);
     var baseStats = statsFor(baseCond);
     var table = document.createElement('table');
     table.className = 'eq-pdf-table';
@@ -505,33 +568,34 @@
       var input = document.createElement('input');
       input.type = 'range';
       input.min = String(min); input.max = String(max); input.step = String(step);
-      input.value = String(equivStyle[key]);
+      var initVal = equivStyle[key] == null ? 0 : equivStyle[key];
+      input.value = String(initVal);
       input.setAttribute('data-key', key);
       row.appendChild(span);
       row.appendChild(input);
       var val = document.createElement('span');
       val.className = 'equiv-fmt-val';
-      val.textContent = String(equivStyle[key]);
+      val.textContent = equivStyle[key] == null ? (fmtEn ? 'Auto' : '自动') : (key === 'xLabelRotate' ? equivStyle[key] + '°' : String(equivStyle[key]));
       row.appendChild(val);
       input.addEventListener('input', function () {
         equivStyle[key] = step < 1 ? Math.round(parseFloat(input.value) * 100) / 100 : parseInt(input.value, 10);
-        val.textContent = String(equivStyle[key]);
+        val.textContent = key === 'xLabelRotate' ? equivStyle[key] + '°' : String(equivStyle[key]);
         saveStyle();
         applyStyle();
       });
       panel.appendChild(row);
     }
-    addRange(fmtEn ? 'X tick size' : 'X 刻度字号', 'xTickFontSize', 8, 20, 1); // t6：横纵分开
-    addRange(fmtEn ? 'Y tick size' : 'Y 刻度字号', 'yTickFontSize', 8, 20, 1);
-    addRange(fmtEn ? 'Title size' : '标题字号', 'titleFontSize', 8, 22, 1);
-    addRange(fmtEn ? 'Axis width' : '轴线宽', 'axisLineWidth', 0.5, 3, 0.25);
-    addRange(fmtEn ? 'Box width' : '箱体宽度', 'boxWidthMin', 30, 90, 1);
+    addRange(fmtEn ? 'X tick size' : 'X 刻度字号', 'xTickFontSize', 8, 28, 1); // t6：横纵分开
+    addRange(fmtEn ? 'Y tick size' : 'Y 刻度字号', 'yTickFontSize', 8, 28, 1);
+    addRange(fmtEn ? 'Title size' : '标题字号', 'titleFontSize', 10, 32, 1);
+    addRange(fmtEn ? 'Axis width' : '轴线宽', 'axisLineWidth', 0.5, 4, 0.25);
+    addRange(fmtEn ? 'Box width' : '箱体宽度', 'boxWidthMin', 15, 80, 1);
     addRange(fmtEn ? 'Box alpha' : '箱体透明度', 'boxFillAlpha', 0.05, 1, 0.05);
-    addRange(fmtEn ? 'Box border width' : '箱体描边粗细', 'boxBorderWidth', 0.5, 5, 0.25);
-    addRange(fmtEn ? 'X label gap' : 'X 标签间距', 'xLabelGap', 0, 20, 1);
-    addRange(fmtEn ? 'Y label gap' : 'Y 标签间距', 'yLabelGap', 0, 20, 1);
-    addRange(fmtEn ? 'X label rotate' : 'X 标签旋转', 'xLabelRotate', 0, 60, 1);
-    addRange(fmtEn ? 'X label offset' : 'X 标签偏移', 'xLabelOffset', -40, 40, 1); // t6：横向微调
+    addRange(fmtEn ? 'Box border width' : '箱体描边粗细', 'boxBorderWidth', 0.5, 4, 0.25);
+    addRange(fmtEn ? 'X label gap' : 'X 标签间距', 'xLabelGap', 0, 30, 1);
+    addRange(fmtEn ? 'Y label gap' : 'Y 标签间距', 'yLabelGap', 0, 30, 1);
+    addRange(fmtEn ? 'X label rotate' : 'X 标签旋转', 'xLabelRotate', -90, 90, 1);
+    addRange(fmtEn ? 'X label offset' : 'X 标签偏移', 'xLabelOffset', -60, 60, 1); // t6：横向微调
     // t7：诊断阈值（非图样式——影响迟滞警示判定；改动后重渲染诊断卡）
     var sep = document.createElement('div');
     sep.className = 'equiv-fmt-sep';
@@ -764,6 +828,7 @@
     // Base 变更 → 重渲染诊断卡（图与 Base 无关，不重建）
     var sel = $('equiv-base');
     if (sel) sel.addEventListener('change', function () {
+      baseName = sel.value;
       renderCards(lastConditions);
     });
     // Esc：优先关 help，再 equiv（lightbox 打开时让位）
@@ -792,6 +857,9 @@
     openHelp: openHelp,
     closeHelp: closeHelp,
     pdfRenderers: pdfRenderers,
-    buildSummaryTable: buildSummaryTable
+    buildSummaryTable: buildSummaryTable,
+    getSettings: getSettings,
+    getDefaultSettings: getDefaultSettings,
+    applySettings: applySettings
   };
 })(typeof window !== 'undefined' ? window : globalThis);

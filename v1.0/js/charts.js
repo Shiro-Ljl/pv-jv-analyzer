@@ -14,6 +14,24 @@
 
   var P = global.JVParser;
 
+  // HTML tooltip 的唯一文本边界；图例/坐标轴仍使用用户名称原文。
+  function tooltipText(value) {
+    return String(value == null ? '' : value).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function colorMap(source) {
+    var map = Object.create(null);
+    Object.keys(source || {}).forEach(function (key) { map[key] = source[key]; });
+    return map;
+  }
+
+  function conditionColor(name) {
+    var map = chartStyle.condColors;
+    return map && Object.prototype.hasOwnProperty.call(map, name) && typeof map[name] === 'string' && map[name]
+      ? map[name] : null;
+  }
+
   var FONT = "Arial, 'Microsoft YaHei', sans-serif";
   var Y_TITLES = {
     pce: 'PCE (%)',
@@ -36,9 +54,12 @@
    * ================================================================ */
   function cloneNS(o) { return JSON.parse(JSON.stringify(o)); }
 
+  var STYLE_VERSION = 3;
+
   var DEFAULT_CHART_STYLE = {
+    styleVersion: STYLE_VERSION,
     palette: 'origin',        // 调色板名：origin/nature/blue/warm/gray/tableau10/set1/pastel1/dark2/paired
-    condColors: {},           // 条件名(displayName||name) → hex；空则按调色板取色
+    condColors: Object.create(null), // 条件名(displayName||name) → hex；空则按调色板取色
     single: {
       tickFontSize: 13, titleFontSize: 15, titleBold: true, // t6：刻度字号拆 x/y（xTickFontSize/yTickFontSize 优先，tickFontSize 保留作兼容回退）
       xTickFontSize: 13, yTickFontSize: 13,
@@ -46,11 +67,11 @@
       boxWidthMin: 55, boxWidthMax: 68, boxFillAlpha: 0.45, boxBorderWidth: 2, boxBorderDarken: 0.3,
       showRawPoints: true, rawPointSize: 4.5, showMean: true, meanSize: 10, meanColor: '#ffffff',
       meanBorderWidth: 1.5, meanBorderDarken: 0.3,
-      layout: { padTop: 10, padRight: 10, padBottom: 8 },
-      // 第三十七批（第三）坐标轴：null/0=自动；yTitlePos 标题左/右；xLabelRotate 标签旋转（0=按条件数自动）；xLabelGap/yLabelGap 横纵标签间距（0=默认，分别控制）
+      layout: { padLeft: 82, padRight: 28, padTop: 14, padBottom: 68 },
+      // 坐标轴：xLabelRotate=null 表示按条件数自动；0 为真正水平 0°；正负为逆/顺时针旋转角度
       yMin: null, yMax: null, yInterval: null,
-      yTitlePos: 'left', xLabelRotate: 0, xLabelGap: 0, yLabelGap: 0, xTitleGap: 0, yTitleGap: 0,
-      xLabelOffset: 0 // t6：X 轴横向偏移（旋转标签与箱体视觉对齐微调，px，正右负左）
+      yTitlePos: 'left', xLabelRotate: null, xLabelGap: 8, yLabelGap: 8, xTitleGap: 0, yTitleGap: 0,
+      xLabelOffset: 0 // t6：X 轴标签横向微调（px，正右负左，仅移动标签不动坐标系）
     },
     combined: {
       tickFontSize: 15, titleFontSize: 20, titleBold: true,
@@ -59,9 +80,9 @@
       boxWidthMin: 55, boxWidthMax: 68, boxFillAlpha: 0.45, boxBorderWidth: 2, boxBorderDarken: 0.3,
       showRawPoints: true, rawPointSize: 4.5, showMean: true, meanSize: 10, meanColor: '#ffffff',
       meanBorderWidth: 1.5, meanBorderDarken: 0.3,
-      layout: { gutter: 42, gutterPct: 10, vgap: 20, padTop: 10, padBottom: 8 },
+      layout: { gutter: 120, vgap: 76, padLeft: 96, padRight: 36, padTop: 18, padBottom: 76 },
       yMin: null, yMax: null, yInterval: null,
-      yTitlePos: 'left', xLabelRotate: 0, xLabelGap: 0, yLabelGap: 0, xTitleGap: 0, yTitleGap: 0,
+      yTitlePos: 'left', xLabelRotate: null, xLabelGap: 8, yLabelGap: 8, xTitleGap: 0, yTitleGap: 0,
       xLabelOffset: 0
     },
     jv: {
@@ -71,11 +92,11 @@
       jvRevLineWidth: 2, jvFwdLineWidth: 2, jvFwdDash: 'dashed', jvShowRefLine: true,
       jvShowLegend: true, jvLegendFontSize: 10, // 第三十四批：默认按用户设置（原 12）
       jvLegendOffsetX: 45, jvLegendOffsetY: -1, // 第三十四批：默认按用户设置（原 0/0）
-      layout: { padLeft: 56, padRight: 20, padTop: 48, padBottom: 44 },
+      layout: { padLeft: 78, padRight: 20, padTop: 18, padBottom: 56 },
       yMin: null, yMax: null, yInterval: null,
       xMin: null, xMax: null, xInterval: null, // JV 额外横轴范围
       xLabelOffset: 0, // P5-收尾：X 标签偏移（JV 支持）
-      yTitlePos: 'left', xTitlePos: 'bottom', xLabelGap: 0, yLabelGap: 0, xTitleGap: 0, yTitleGap: 0
+      yTitlePos: 'left', xTitlePos: 'bottom', xLabelGap: 4, yLabelGap: 8, xTitleGap: 0, yTitleGap: 0
     },
     jvOverlay: { // P5-4：多条件 JV 叠加独立命名空间（数据量大于单卡，格式与单 JV 隔离）
       tickFontSize: 11, titleFontSize: 15, titleBold: true,
@@ -84,11 +105,11 @@
       jvRevLineWidth: 2, jvFwdLineWidth: 2, jvFwdDash: 'dashed', jvShowRefLine: true,
       jvShowLegend: true, jvLegendFontSize: 11,
       jvLegendOffsetX: 380, jvLegendOffsetY: -50, // 用户设定：图例右对齐左移 384px（图中间偏右）、垂直 37.5%
-      layout: { padLeft: 56, padRight: 20, padTop: 48, padBottom: 44 },
+      layout: { padLeft: 84, padRight: 24, padTop: 18, padBottom: 58 },
       yMin: null, yMax: null, yInterval: null,
       xMin: null, xMax: null, xInterval: null,
       xLabelOffset: 0, // P5-收尾
-      yTitlePos: 'left', xTitlePos: 'bottom', xLabelGap: 0, yLabelGap: 0, xTitleGap: 0, yTitleGap: 0
+      yTitlePos: 'left', xTitlePos: 'bottom', xLabelGap: 4, yLabelGap: 8, xTitleGap: 0, yTitleGap: 0
     }
   };
 
@@ -122,10 +143,38 @@
     });
   }
 
+  function migrateLegacyStyle(s, rawObj) {
+    if (!rawObj || !(rawObj.styleVersion >= 2)) {
+      // 旧版（styleVersion < 2）：xLabelRotate 0=自动、>0=顺时针；xLabelGap/yLabelGap 0=默认
+      ['single', 'combined'].forEach(function (k) {
+        var rawNs = rawObj && rawObj[k];
+        if (!rawNs) return;
+        if (rawNs.xLabelRotate === 0) s[k].xLabelRotate = null;
+        else if (typeof rawNs.xLabelRotate === 'number' && rawNs.xLabelRotate > 0) s[k].xLabelRotate = -rawNs.xLabelRotate;
+        if (rawNs.xLabelGap === 0) s[k].xLabelGap = 8;
+        if (rawNs.yLabelGap === 0) s[k].yLabelGap = 8;
+      });
+      ['jv', 'jvOverlay'].forEach(function (k) {
+        var rawNs = rawObj && rawObj[k];
+        if (!rawNs) return;
+        if (rawNs.xLabelGap === 0) s[k].xLabelGap = 4;
+        if (rawNs.yLabelGap === 0) s[k].yLabelGap = 8;
+      });
+    }
+    if (!rawObj || !(rawObj.styleVersion >= 3)) {
+      // styleVersion < 3：旧 layout 为叠加增量，升级到完全解耦直接像素留白
+      ['single', 'combined', 'jv', 'jvOverlay'].forEach(function (k) {
+        s[k].layout = cloneNS(DEFAULT_CHART_STYLE[k].layout);
+      });
+    }
+    s.styleVersion = STYLE_VERSION;
+  }
+
   function loadChartStyle() {
     var s = {
+      styleVersion: STYLE_VERSION,
       palette: 'origin',
-      condColors: {},
+      condColors: Object.create(null),
       single: cloneNS(DEFAULT_CHART_STYLE.single),
       combined: cloneNS(DEFAULT_CHART_STYLE.combined),
       jv: cloneNS(DEFAULT_CHART_STYLE.jv),
@@ -136,7 +185,7 @@
       if (raw) {
         var p = JSON.parse(raw);
         if (p.palette) s.palette = p.palette;
-        if (p.condColors) s.condColors = p.condColors;
+        if (p.condColors) s.condColors = colorMap(p.condColors);
         // 问题3：jvOverlay 持久化（第 4 命名空间）——此前三处白名单漏掉，叠加图格式刷新即丢
         ['single', 'combined', 'jv', 'jvOverlay'].forEach(function (k) {
           if (p[k]) deepAssign(s[k], p[k]);
@@ -153,6 +202,7 @@
             s[k].xTickFontSize = s[k].tickFontSize; s[k].yTickFontSize = s[k].tickFontSize;
           }
         });
+        migrateLegacyStyle(s, p);
       }
     } catch (e) {}
     return s;
@@ -161,6 +211,7 @@
   function saveChartStyle() {
     try {
       localStorage.setItem('jv_chart_style', JSON.stringify({
+        styleVersion: STYLE_VERSION,
         palette: chartStyle.palette,
         condColors: chartStyle.condColors,
         single: chartStyle.single,
@@ -172,8 +223,9 @@
   }
 
   function resetChartStyle() {
+    chartStyle.styleVersion = STYLE_VERSION;
     chartStyle.palette = 'origin';
-    chartStyle.condColors = {};
+    chartStyle.condColors = Object.create(null);
     chartStyle.single = cloneNS(DEFAULT_CHART_STYLE.single);
     chartStyle.combined = cloneNS(DEFAULT_CHART_STYLE.combined);
     chartStyle.jv = cloneNS(DEFAULT_CHART_STYLE.jv);
@@ -185,10 +237,16 @@
   function applyChartStyle(obj) {
     if (!obj) return;
     if (obj.palette) chartStyle.palette = obj.palette;
-    if (obj.condColors) chartStyle.condColors = Object.assign({}, obj.condColors);
+    if (obj.condColors) chartStyle.condColors = colorMap(obj.condColors);
     ['single', 'combined', 'jv', 'jvOverlay'].forEach(function (ns) { // 问题3：applyChartStyle 同步带上第 4 命名空间（导出 HTML 恢复）
-      if (obj[ns]) chartStyle[ns] = Object.assign({}, DEFAULT_CHART_STYLE[ns], chartStyle[ns], obj[ns]);
+      if (obj[ns]) {
+        var next = cloneNS(DEFAULT_CHART_STYLE[ns]);
+        deepAssign(next, chartStyle[ns]);
+        deepAssign(next, obj[ns]);
+        chartStyle[ns] = next;
+      }
     });
+    migrateLegacyStyle(chartStyle, obj);
     saveChartStyle(); // 同步写回 localStorage（与手动调整一致）
   }
 
@@ -208,7 +266,7 @@
   }
   function darken(hex, ratio) {
     var c = hexToRgb(hex);
-    var f = 1 - (ratio || 0.45);
+    var f = 1 - (ratio == null ? 0.45 : ratio);
     return 'rgb(' + Math.round(c.r * f) + ',' + Math.round(c.g * f) + ',' + Math.round(c.b * f) + ')';
   }
 
@@ -229,15 +287,16 @@
     return P.deviceParam(device, key);
   }
 
-  /** 条件最高器件的正/反扫效率（格式 A 取统计区原值，格式 B 取标题效率） */
-  function condEff(cond, which) {
-    var d = cond.devices[cond.maxDeviceIndex];
+  /** 指定器件的正/反扫效率；缺省最高器件，格式 B 的条件标题仅用于最高器件。 */
+  function condEff(cond, which, devIndex) {
+    var idx = (devIndex != null && devIndex >= 0) ? devIndex : cond.maxDeviceIndex;
+    var d = cond.devices[idx];
     if (which === 'fwd') {
       if (d && P.isNum(d.rawFwdEff)) return d.rawFwdEff;
-      return cond.titleFwdEff;
+      return idx === cond.maxDeviceIndex ? cond.titleFwdEff : null;
     }
     if (d && P.isNum(d.rawRevEff)) return d.rawRevEff;
-    return cond.titleRevEff;
+    return idx === cond.maxDeviceIndex ? cond.titleRevEff : null;
   }
 
   /** 单条件箱线图 5 分位 [下须, Q1, 中位, Q3, 上须]（自行计算，不用 dataTool） */
@@ -320,6 +379,25 @@
     var st = styleNS || chartStyle.single;
     return { color: st.axisLineColor, width: S(st.axisLineWidth, sc || 1) };
   }
+  function resolveXRotate(st, count, rotateOverride) {
+    if (rotateOverride != null) return -rotateOverride;
+    if (st && st.xLabelRotate != null && isFinite(st.xLabelRotate)) return st.xLabelRotate;
+    return count > 6 ? -30 : (count > 3 ? -20 : 0);
+  }
+
+  /** 将屏幕空间水平位移 dx（px）转换为 ECharts 旋转标签坐标系下的 padding 与 verticalAlign，
+   *  保证任意角度（-90°~+90°）下标签只沿水平方向平移，不改变坐标系位置与垂直基线。 */
+  function xLabelOffsetStyle(dx, rotate, fontSize) {
+    if (!dx) return null;
+    if (rotate === 0) return { padding: [0, -dx, 0, dx] };
+    var rad = rotate * Math.PI / 180;
+    var lx = Math.cos(rad) * dx;
+    var ly = Math.sin(rad) * dx;
+    var padT = ly - fontSize / 2;
+    if (rotate < 0) return { verticalAlign: 'top', padding: [padT, 0, 0, lx] };
+    return { verticalAlign: 'top', padding: [padT, -lx, 0, 0] };
+  }
+
   /** 条件名 x 轴（第十一批改动 3）：所有条件名全部显示（interval 恒 0，绝不间隔抽取——
    *  用户明确「吞标签万万不可」）；>6 条件 rotate -30°（顺时针防边界裁剪）；fontSize 绝对像素；
    *  条件名 >12 字符截断加省略号（data 保留完整名供 tooltip）
@@ -327,10 +405,7 @@
   function baseXAxis(names, isTop, fontSize, hideLabels, sc, rotateOverride, truncate) {
     var n = names ? names.length : 0;
     var st = styleNS || chartStyle.single;
-    // 第三十七批（第三）：X 标签旋转可调（xLabelRotate；0/null=按条件数自动 -30/-20/0）
-    // 问题4（PDF 标签粘连）：rotateOverride（PDF 大旋转角）+ truncate 覆盖优先于样式值
-    var autoRotate = n > 6 ? -30 : (n > 3 ? -20 : 0);
-    var rotate = rotateOverride != null ? -rotateOverride : (st.xLabelRotate > 0 ? -st.xLabelRotate : autoRotate);
+    var rotate = resolveXRotate(st, n, rotateOverride);
     var maxLen = truncate || 12;
     var ax = {
       type: 'category',
@@ -345,13 +420,18 @@
           color: st.labelColor, // 第二十四批：标签颜色
           interval: 0, // 全显示，不间隔抽取
           rotate: rotate,
+          margin: st.xLabelGap != null ? S(st.xLabelGap, sc) : S(8, sc),
           // 第二十三批修正：X 标签不做斜体（用户确认参考图非斜体；旋转即可区分）
           // 问题4：截断长度由调用方覆盖（PDF 窄渲染 8 字符；页面默认 12）
           formatter: function (v) { return String(v).length > maxLen ? String(v).slice(0, maxLen) + '…' : String(v); }
         };
-        // 第三十七批（第三）根修：margin 必须 >0 才设属性——显式 undefined 会让 ECharts
-        // containLabel 布局计算异常（plot 区被压没 → 只显示轴线、系列不渲染）；属性缺失=默认 5
-        if (st.xLabelGap > 0) lb.margin = S(st.xLabelGap, sc);
+        if (!isTop && !hideLabels && st.xLabelOffset) {
+          var offStyle = xLabelOffsetStyle(S(st.xLabelOffset, sc), rotate, fontSize);
+          if (offStyle) {
+            if (offStyle.verticalAlign) lb.verticalAlign = offStyle.verticalAlign;
+            lb.padding = offStyle.padding;
+          }
+        }
         return lb;
       })(),
       splitLine: { show: false }
@@ -402,60 +482,49 @@
     return String(str).length * fontSize * 0.6;
   }
 
-  /** X 轴标签竖向占用（第十九批，单图/合并图导出共用）：
-   *  rotate 时高 = 最长标签宽×sin(|rotate|) + fontSize×cos + margin；最长 = 截断后 13 字符（12+…），M 最宽。
-   *  全部已按 sc 缩放（fs = S(12.5, sc)，与 buildBoxplotOption 一致）。 */
-  function xLabelSpace(sc, count, names, rotateOverride, truncate) {
-    var st = styleNS || chartStyle.single;
-    var autoRotate = count > 6 ? -30 : (count > 3 ? -20 : 0);
-    var rotate = rotateOverride != null ? -rotateOverride : (st.xLabelRotate > 0 ? -st.xLabelRotate : autoRotate); // 问题4：PDF override 优先
-    var fs = S(12.5, sc);
-    if (rotate === 0) return fs + S(8, sc) + S(4, sc);
-    var rad = Math.abs(rotate) * Math.PI / 180;
-    // 用实际最长标签（截断后）而非假设 13 字符——短标签不虚占行距/中缝（十九批）
-    var longest = 'MMMMMMMMMMMM…';
-    if (names && names.length) {
-      var mx = '';
-      var maxL = truncate || 12; // 问题4：截断覆盖
-      names.forEach(function (n) {
-        var s2 = String(n);
-        if (s2.length > maxL) s2 = s2.slice(0, maxL) + '…';
-        if (s2.length > mx.length) mx = s2;
-      });
-      if (mx) longest = mx;
-    }
-    return Math.ceil(textWidth(longest, fs) * Math.sin(rad) + fs * Math.cos(rad)) + S(6, sc) + S(3, sc); // 标签高 + 呼吸间距（十九批收紧）
+  function maxLabelWidth(names, fontSize, truncate) {
+    if (!names || !names.length) return textWidth('MMMMMMMMMMMM…', fontSize);
+    var max = 0, limit = truncate || 12;
+    names.forEach(function (name) {
+      var text = String(name);
+      if (text.length > limit) text = text.slice(0, limit) + '…';
+      max = Math.max(max, textWidth(text, fontSize));
+    });
+    return max;
   }
 
-  /** X 轴标签旋转后的横向伸出量（第二十批，修单图最右/最左标签被画布裁剪）：
-   *   rotate 时最长标签（截断后）绕中心旋转，中心贴 plot 边缘，向 plot 外伸出 ≈ W/2·|cos| + fs/2·|sin|。
-   *   left/right 边距需 ≥ 该值，否则长条件名（如 "X:Y(base)"）被容器裁掉。 */
-  function xLabelReach(sc, names, rotateOverride, truncate) {
+  /** X 轴标签竖向占用（第十九批，单图/合并图导出共用）：
+   *  rotate 时高 = 最长标签宽×sin(|rotate|) + fontSize×cos + margin；最长 = 截断后 13 字符（12+…），M 最宽。
+   *  全部按 sc 缩放，并使用当前图型的实际 X 刻度字号。 */
+  function xLabelSpace(sc, count, names, rotateOverride, truncate) {
+    var st = styleNS || chartStyle.single;
+    var rotate = resolveXRotate(st, count, rotateOverride);
+    var fs = S(st.xTickFontSize != null ? st.xTickFontSize : st.tickFontSize, sc);
+    var gap = st.xLabelGap != null ? S(st.xLabelGap, sc) : S(8, sc);
+    if (rotate === 0) return fs + gap + S(4, sc);
+    var rad = Math.abs(rotate) * Math.PI / 180;
+    return Math.ceil(maxLabelWidth(names, fs, truncate) * Math.sin(rad) + fs * Math.cos(rad)) + gap + S(3, sc);
+  }
+
+  /** 旋转标签采用 start/end 锚点，并计入 xLabelOffset 水平偏移，两侧分别预留防裁剪边距。 */
+  function xLabelReach(sc, names, rotateOverride, truncate, side) {
     var st = styleNS || chartStyle.single;
     var n = names ? names.length : 0;
-    var autoRotate = n > 6 ? 30 : (n > 3 ? 20 : 0);
-    var rotate = rotateOverride != null ? rotateOverride : (st.xLabelRotate > 0 ? st.xLabelRotate : autoRotate); // 问题4：PDF override 优先
-    if (!rotate) return 0;
-    var fs = S(12.5, sc);
-    var longest = 'MMMMMMMMMMMM…';
-    if (names && names.length) {
-      var mx = '';
-      var maxL = truncate || 12; // 问题4：截断覆盖
-      names.forEach(function (s2) {
-        var t = String(s2);
-        if (t.length > maxL) t = t.slice(0, maxL) + '…';
-        if (t.length > mx.length) mx = t;
-      });
-      if (mx) longest = mx;
-    }
-    var W = textWidth(longest, fs);
-    var rad = rotate * Math.PI / 180;
-    return Math.ceil(W * Math.cos(rad) * 0.5 + fs * Math.sin(rad) * 0.5) + S(6, sc); // 伸出 + 呼吸
+    var rotate = resolveXRotate(st, n, rotateOverride);
+    var fs = S(st.xTickFontSize != null ? st.xTickFontSize : st.tickFontSize, sc);
+    var W = maxLabelWidth(names, fs, truncate);
+    var xOff = S(st.xLabelOffset || 0, sc);
+    var offExtra = side === 'left' ? Math.max(0, -xOff) : (side === 'right' ? Math.max(0, xOff) : Math.abs(xOff));
+    if (rotate === 0) return Math.ceil(W * 0.5) + S(6, sc) + offExtra;
+    var rad = Math.abs(rotate) * Math.PI / 180;
+    var shortReach = fs * 0.6 * Math.sin(rad);
+    var longSide = rotate < 0 ? 'right' : 'left';
+    return Math.ceil(shortReach + ((!side || side === longSide) ? W * Math.cos(rad) : 0)) + S(6, sc) + offExtra;
   }
 
   /** 按实际刻度标签计算 Y 轴标题 nameGap 与左侧预留（第十七批 + 裁剪根修）：
    *  标签宽用 measureText 实测（0.6em 估算偏小致标题左缘被画布裁掉——用户实测「PCE (%)」缺 P）；
-   *  leftReserve 加 0.7 倍标题半宽 + 8px 保险。labels: 刻度标签数组；tickFs/titleFs/margin: 已缩放值 */
+   *  竖排标题需容纳字形高度及基线偏移；保险留白也随导出尺寸缩放。 */
   function yTitleLayout(labels, tickFs, titleFs, margin, sc) {
     var st = styleNS || chartStyle.single;
     var longest = '0.00';
@@ -463,7 +532,7 @@
     var labelW = textWidth(longest, tickFs);       // 实测最长标签宽
     // 第三十七批（第三）：标题间距手动覆盖（yTitleGap>0 直接采用；否则自动按标签宽）
     var nameGap = st.yTitleGap > 0 ? S(st.yTitleGap, sc || 1) : Math.ceil(margin + labelW + titleFs * 0.5 + 4);
-    var leftReserve = Math.ceil(nameGap + titleFs * 0.7 + 8);     // 标题左缘不越出画布（保险）
+    var leftReserve = Math.ceil(nameGap + titleFs * 1.2 + S(8, sc || 1));
     return { nameGap: nameGap, leftReserve: leftReserve };
   }
 
@@ -486,10 +555,10 @@
     };
   }
 
-  /** V2 收尾：合并图 Y 轴按参数单独覆盖（yRanges = { pce:{min,max,interval}, ... }，优先；否则全局 yMin/yMax/yInterval） */
+  /** Y 轴按参数覆盖；显式空对象/全 null 表示自动，仅没有该参数记录时兼容旧全局范围。 */
   function applyYRangeForKey(k, st, range) {
     var kr = st.yRanges && st.yRanges[k];
-    var hasK = kr && (kr.min != null || kr.max != null || kr.interval != null);
+    var hasK = st && st.yRanges && Object.prototype.hasOwnProperty.call(st.yRanges, k) && kr && typeof kr === 'object';
     if (hasK) return applyYRange({ yMin: kr.min, yMax: kr.max, yInterval: kr.interval }, range);
     var hasG = st.yMin != null || st.yMax != null || st.yInterval != null;
     return hasG ? applyYRange(st, range) : range;
@@ -511,7 +580,7 @@
       nameTextStyle: tt.nameTextStyle,
       axisLine: { show: true, onZero: false, lineStyle: axisLineStyle(sc) }, // onZero:false 保证轴线画在网格边缘而非 0 刻度处（否则 PCE 上框线消失）
       axisTick: { show: !hideLabels, inside: true, lineStyle: { color: st.tickColor } }, // 第二十四批：读 chartStyle
-      axisLabel: { show: !hideLabels, fontSize: tickFs, color: st.labelColor, margin: st.yLabelGap > 0 ? S(st.yLabelGap, sc || 1) : S(8, sc || 1), formatter: function (v) { return v.toFixed(2); } }, // 第七批：两位小数；第十九批：标签与框线留呼吸感；第二十四批：标签颜色；第三十七批（第三）yLabelGap 可调
+      axisLabel: { show: !hideLabels, fontSize: tickFs, color: st.labelColor, margin: st.yLabelGap != null ? S(st.yLabelGap, sc || 1) : S(8, sc || 1), formatter: function (v) { return v.toFixed(2); } }, // 第七批：两位小数；第十九批：标签与框线留呼吸感；第二十四批：标签颜色；第三十七批（第三）yLabelGap 可调
       splitLine: { show: false }
     };
     return ax;
@@ -530,7 +599,7 @@
       nameTextStyle: tt.nameTextStyle,
       axisLine: { show: true, onZero: false, lineStyle: axisLineStyle(sc) },
       axisTick: { show: !hideLabels, inside: true, lineStyle: { color: st.tickColor } },
-      axisLabel: { show: !hideLabels, fontSize: tickFs, color: st.labelColor, margin: st.yLabelGap > 0 ? S(st.yLabelGap, sc || 1) : S(8, sc || 1), formatter: logTick },
+      axisLabel: { show: !hideLabels, fontSize: tickFs, color: st.labelColor, margin: st.yLabelGap != null ? S(st.yLabelGap, sc || 1) : S(8, sc || 1), formatter: logTick },
       splitLine: { show: false }
     };
   }
@@ -547,7 +616,7 @@
   function emptyAxis(isTop, dataArr, sc) {
     return {
       type: isTop ? 'category' : 'value',
-      position: isTop ? 'top' : 'right',
+      position: isTop ? 'top' : ((styleNS || chartStyle.single).yTitlePos === 'right' ? 'left' : 'right'),
       show: true,
       axisLine: { show: true, onZero: false, lineStyle: axisLineStyle(sc) },
       axisTick: { show: false },
@@ -604,7 +673,7 @@
     };
   }
 
-  function seriesFor(paramKey, conditions, opts, gridIdx, yRange) {
+  function seriesFor(paramKey, conditions, opts, gridIdx, yRange, plotWidth) {
     var series = [];
     var boxData = [], scatter = [], mean = [];
     var xAxisIndex = gridIdx * 2, yAxisIndex = gridIdx * 2;
@@ -616,9 +685,7 @@
     conditions.forEach(function (cond, i) {
       // 第二十五批：条件色优先 condColors[displayName||name]，否则调色板
       var ckey = cond.displayName || cond.name;
-      var color = (chartStyle.condColors && chartStyle.condColors[ckey])
-        ? chartStyle.condColors[ckey]
-        : (opts.chartColor ? opts.chartColor(i) : paletteColor(i));
+      var color = conditionColor(ckey) || (opts.chartColor ? opts.chartColor(i) : paletteColor(i));
       var active = cond.devices.filter(isActiveDev); // 改动 1：排除过滤
       var values = active.map(function (d) { return paramOf(paramKey, d); }).filter(P.isNum);
       if (values.length) {
@@ -644,13 +711,19 @@
         boxData.push({ value: [NaN, NaN, NaN, NaN, NaN], itemStyle: { opacity: 0 } });
       }
       // 原始数据点：条件色实心小圆 + 固定种子水平抖动（排除器件跳过；超 Y 范围滤掉——只看有价值部分）
-      active.forEach(function (d, di) {
+      var di = 0;
+      (cond.devices || []).forEach(function (d, origIdx) {
+        if (!isActiveDev(d)) return;
+        var curDi = di++;
         var v = paramOf(paramKey, d);
         if (!P.isNum(v)) return;
         if (yMin !== undefined && v < yMin) return;
         if (yMax !== undefined && v > yMax) return;
-        var jitter = (seeded(i * 31 + di * 17 + (paramKey === 'pce' ? 0 : 13)) - 0.5) * 0.6;
-        scatter.push({ value: [i + jitter, v], itemStyle: { color: color } });
+        var jitter = (seeded(i * 31 + curDi * 17 + (paramKey === 'pce' ? 0 : 13)) - 0.5) * 0.6;
+        var band = Math.max(0, plotWidth || 0) / Math.max(1, conditions.length);
+        var cap = Math.max(0, band * 0.4 - S(st.rawPointSize, sc) * 0.5);
+        var offset = Math.max(-cap, Math.min(cap, jitter * band));
+        scatter.push({ value: [i, v], symbolOffset: [offset, 0], itemStyle: { color: color }, _condIdx: i, _devIdx: origIdx });
       });
       // 均值（data 项覆盖 series 级；读 chartStyle 颜色/描边；超 Y 范围滤掉）
       var stats = P.boxStats(values);
@@ -703,7 +776,7 @@
         if (params.seriesType === 'boxplot') {
           var v = (params.data && params.data._orig) ? params.data._orig : params.value; // V3：优先原始统计值（Y 截断不显示假值）
           var name = params.name || '';
-          return '<b>' + name + '</b><br/>' +
+          return '<b>' + tooltipText(name) + '</b><br/>' +
             '下须 ' + P.roundSigText(v[0]) + '<br/>' +
             'Q1 ' + P.roundSigText(v[1]) + '<br/>' +
             '中位数 ' + P.roundSigText(v[2]) + '<br/>' +
@@ -711,7 +784,7 @@
             '上须 ' + P.roundSigText(v[4]);
         }
         var val = params.value && params.value[1] != null ? params.value[1] : params.value;
-        return (params.seriesName || '') + '<br/>' + (params.name != null ? params.name + ': ' : '') + P.roundSigText(val);
+        return tooltipText(params.seriesName) + '<br/>' + (params.name != null ? tooltipText(params.name) + ': ' : '') + P.roundSigText(val);
       }
     };
   }
@@ -731,16 +804,17 @@
     // Y 轴：漂亮刻度范围（吸附 1/2/2.5/5×10^k 步长整数倍），标签 roundSigText 格式化
     var valuesList = conditions.map(function (c) { return c.devices.filter(isActiveDev).map(function (d) { return paramOf(paramKey, d); }); });
     // t4-2：logY（Rsh 跨数量级）时不套 niceAxisRange 的线性 min/max/interval，交给 ECharts log 轴自动
-    var range = opts.logY ? { min: undefined } : applyYRange(st, niceAxisRange(valuesList)); // 第三十七批（第三）：Y 轴手动覆盖
+    var range = opts.logY ? { min: undefined } : applyYRangeForKey(paramKey, st, niceAxisRange(valuesList)); // 按参数覆盖；无 per-key 配置时兼容旧全局范围
     // 第十七批：nameGap 按实际刻度标签动态计算 + grid.left 保底（修 Y 标题裁剪/贴标签）
     var yTickFs = S(st.yTickFontSize != null ? st.yTickFontSize : st.tickFontSize, sc); // t6：Y 刻度字号（拆分后独立；旧 tickFontSize 回退）
     var xTickFs = S(st.xTickFontSize != null ? st.xTickFontSize : st.tickFontSize, sc); // t6：X 刻度字号
     var titleFs = S(st.titleFontSize, sc); // 第二十四批：读 chartStyle
     var tickFs = yTickFs; // 别名：yTitleLayout/Y 轴沿用 y
+    var yMargin = st.yLabelGap != null ? S(st.yLabelGap, sc) : S(8, sc);
     var lay = { nameGap: S(38, sc), leftReserve: S(60, sc) };
     if (range.min !== undefined) {
       var labels = tickLabels(range.min, range.max, range.step);
-      lay = yTitleLayout(labels, tickFs, titleFs, S(8, sc));
+      lay = yTitleLayout(labels, tickFs, titleFs, yMargin, sc);
     }
     var yMain;
     if (opts.logY) {
@@ -749,31 +823,47 @@
       yMain = baseYAxis(Y_TITLES[paramKey], tickFs, titleFs, opts.axisTitlePos, lay.nameGap, sc, opts.hideAxisLabels);
       if (range.min !== undefined) { yMain.min = range.min; yMain.max = range.max; yMain.interval = range.step; } // 第九批：显式 interval=step 刻度等距
     }
-    // 第二十批：页面/导出一律显式内容盒边距（containLabel 不处理旋转标签与轴标题 name）：
-    // left 留 y 轴标题（leftReserve）且 ≥ 旋转伸出；right 留最右标签旋转伸出；
-    // bottom 留旋转标签高度；top 留呼吸。全部已按 sc 缩放（页面 scale=1）
+    // 第二十批 / 解耦布局：
+    //   hideAxisLabels → 迷你图紧凑边距；pdfLabelRotate → PDF 窄单元保留自动防裁剪边距；
+    //   其余场景（页面/预览/导出/灯箱/equiv）严格使用 st.layout 的独立像素留白，不随字号/旋转/偏移联动。
     var grid;
+    var sbPlotW = null;
     if (opts.hideAxisLabels) {
       // 迷你图：无文字，边距只留框线与呼吸（第二十一批）
       grid = { left: S(8, sc), right: S(6, sc), top: S(6, sc), bottom: S(6, sc), containLabel: false };
-    } else {
+    } else if (opts.pdfLabelRotate) {
       var pdfRot = opts.pdfLabelRotate || 0; // 问题4：PDF 强制大旋转角（标签粘连修复）
       var pdfTrunc = opts.pdfLabelTruncate || 0; // 问题4：PDF 截断长度覆盖
-      var reach = xLabelReach(sc, names, pdfRot || undefined, pdfTrunc || undefined);
-      var LS = st.layout; // 第二十五批：读单图命名空间 layout
+      var leftReach = xLabelReach(sc, names, pdfRot || undefined, pdfTrunc || undefined, 'left');
+      var rightReach = xLabelReach(sc, names, pdfRot || undefined, pdfTrunc || undefined, 'right');
+      var yOnRight = st.yTitlePos === 'right';
+      var xPadBottom = Math.ceil(xLabelSpace(sc, names.length, names, pdfRot || undefined, pdfTrunc || undefined) * 1.1) + S(3, sc);
       grid = {
-        left: Math.max(lay.leftReserve, reach) + S(st.xLabelOffset || 0, sc), // t6：X 轴横向偏移微调（旋转标签对齐）
-        right: Math.max(S(LS.padRight, sc), reach),
-        top: S(LS.padTop, sc),
-        bottom: Math.max(S(LS.padBottom, sc), Math.ceil(xLabelSpace(sc, names.length, names, pdfRot || undefined, pdfTrunc || undefined) * 1.1) + 3),
+        left: Math.max(yOnRight ? S(8, sc) : lay.leftReserve, leftReach),
+        right: Math.max(S(10, sc), rightReach, yOnRight ? lay.leftReserve : 0),
+        top: S(10, sc),
+        bottom: Math.max(S(10, sc), xPadBottom),
         containLabel: false
       };
+    } else {
+      var LS = st.layout || {};
+      var ML = Math.round(S(LS.padLeft != null ? LS.padLeft : 82, sc));
+      var MR = Math.round(S(LS.padRight != null ? LS.padRight : 28, sc));
+      var MT = Math.round(S(LS.padTop != null ? LS.padTop : 14, sc));
+      var MB = Math.round(S(LS.padBottom != null ? LS.padBottom : 68, sc));
+      grid = { left: ML, right: MR, top: MT, bottom: MB, containLabel: false };
       if (opts.__pageMode) {
         // V2 收尾：单图页面 plot 高恒定（宽度受卡片布局限制），容器高度自适应
         grid.height = SB_PLOT_H0;
-        grid.__needH = Math.round(grid.top + SB_PLOT_H0 + grid.bottom);
+        grid.__needH = MT + SB_PLOT_H0 + MB;
+      } else if (opts.exportMode && !opts.fixedCanvas) {
+        sbPlotW = Math.round(S(SB_PLOT_W0, sc));
+        var sbPlotH = Math.round(S(SB_PLOT_H0, sc));
+        grid.__needW = ML + sbPlotW + MR;
+        grid.__needH = MT + sbPlotH + MB;
       }
     }
+    var bandW = sbPlotW != null ? sbPlotW : Math.max(0, (opts.exportW || S(467, sc)) - grid.left - grid.right);
     return {
       backgroundColor: '#ffffff',
       textStyle: { fontFamily: FONT },
@@ -782,28 +872,40 @@
       grid: grid,
       xAxis: [baseXAxis(names, false, xTickFs, opts.hideAxisLabels, sc, (opts.pdfLabelRotate || 0) || undefined, (opts.pdfLabelTruncate || 0) || undefined), emptyAxis(true, names, sc)], // t6：X 刻度字号独立
       yAxis: [yMain, emptyAxis(false, undefined, sc)],
-      series: seriesFor(paramKey, conditions, opts, 0, range) // V3：传 Y 范围（截断超界箱体/散点/均值）
+      series: seriesFor(paramKey, conditions, opts, 0, range, bandW)
     };
   }
 
-  /** 单张箱线图（V2 收尾：页面模式 plot 高恒定、容器高度自适应） */
+  /** 统一更新终点：先由各渲染器确定 DOM 尺寸，再同步实例；完整替换避免旧系列残留。 */
+  function updateChart(dom, opt) {
+    var chart = echarts.getInstanceByDom(dom);
+    if (!chart) chart = echarts.init(dom, null, { renderer: 'svg' });
+    chart.resize();
+    if (opt) chart.setOption(opt, true);
+    else chart.clear();
+    return chart;
+  }
+
+  /** 单张箱线图（解耦布局：页面/预览/导出均保持独立边距与目标绘图区尺寸） */
   function renderBoxplot(dom, paramKey, conditions, opts) {
     opts = opts || {};
+    if (dom && !opts.exportW) opts = Object.assign({}, opts, { exportW: dom.clientWidth || 467 });
     if (!opts.exportMode && dom) {
       opts = Object.assign({}, opts, { __pageMode: true });
     }
     var opt = buildBoxplotOption(paramKey, conditions, opts);
-    if (opt && opt.grid && opt.grid.__needH && dom) {
-      var curH = dom.offsetHeight || 0;
-      if (Math.abs(curH - opt.grid.__needH) > 4) dom.style.height = opt.grid.__needH + 'px';
+    if (opt && opt.grid && !opts.fixedCanvas && dom) {
+      if (opt.grid.__needW && Math.abs((dom.offsetWidth || 0) - opt.grid.__needW) >= 1) {
+        dom.style.width = opt.grid.__needW + 'px';
+      }
+      if (opt.grid.__needH && Math.abs((dom.offsetHeight || 0) - opt.grid.__needH) >= 1) {
+        dom.style.height = opt.grid.__needH + 'px';
+      }
     }
-    var chart = echarts.init(dom, null, { renderer: 'svg' });
-    chart.setOption(opt);
-    return chart;
+    return updateChart(dom, opt);
   }
 
-  /** 2×2 合并图 option（第十一批改动 3：Origin 科研风格——四格等大对称、X 标签四格全显示、
-   *  Y 标题竖向对齐。第十七批：全部尺寸经 S() 缩放，像素 grid 乘 sc、left 保底） */
+  /** 2×2 合并图 option（解耦布局：4 格尺寸、中缝 GUT、行距 VROW 与外边距 ML/MR/MT/MB 仅由 st.layout 决定） */
   function buildCombinedOption(conditions, opts) {
     opts = opts || {};
     var sc = opts.scale || 1; // 第十七批：尺寸缩放
@@ -813,81 +915,56 @@
     opts.styleNs = st;
     var names = conditions.map(function (c) { return c.displayName || c.name; });
     var keys = ['pce', 'voc', 'jsc', 'ff'];
-    // 每格 Y 范围与 nameGap 动态布局（四格各算各的：标题都在各自标签左侧贴齐）
+    // 每格 Y 范围与 nameGap 动态布局（仅用于标题位置，不再联动改写 grid 边距/间距）
     var ranges = [], lays = [];
     var yTickFs = S(st.yTickFontSize != null ? st.yTickFontSize : st.tickFontSize, sc); // t6：Y 刻度字号
     var xFs = S(st.xTickFontSize != null ? st.xTickFontSize : st.tickFontSize, sc); // t6：X 刻度字号
     var tickFs = yTickFs;
     var titleFs = S(st.titleFontSize, sc); // X 标签字号 = 合并图刻度字号（与旧行为一致）
+    var yMargin = st.yLabelGap != null ? S(st.yLabelGap, sc) : S(8, sc);
     keys.forEach(function (k) {
       var valuesList = conditions.map(function (c) { return c.devices.filter(isActiveDev).map(function (d) { return paramOf(k, d); }); });
       var range = applyYRangeForKey(k, st, niceAxisRange(valuesList)); // V2 收尾：Y 轴 per-key（4 参数分开调）
       ranges.push(range);
-      if (range.min !== undefined) lays.push(yTitleLayout(tickLabels(range.min, range.max, range.step), tickFs, titleFs, S(8, sc), sc));
+      if (range.min !== undefined) lays.push(yTitleLayout(tickLabels(range.min, range.max, range.step), tickFs, titleFs, yMargin, sc));
       else lays.push({ nameGap: S(50, sc), leftReserve: S(80, sc) });
     });
-    // 四格 nameGap 统一取最大（第十九批；第二十批提前到 grids 之前算，布局要依赖它）
+    // 四格 nameGap 统一取最大（第十九批；仅影响 Y 标题间距，不影响 grid）
     var allNameGap = Math.max(lays[0].nameGap, lays[1].nameGap, lays[2].nameGap, lays[3].nameGap);
-    // 四格等大、横竖严格对齐（第十九批：内容盒模型）——grid 只决定 plot 区；
-    // 刻度标签/轴标题空间显式算进 ML/MR/MT/MB，两套坐标系合一（FF 标题压框线、右列标签截肢同愈）
-    var grids;
-    if (opts.exportMode) {
-      var W = opts.exportW || 1400, H = opts.exportH || 980;  // 容器尺寸由 main.js 传入（改尺寸只动 main.js 一处）
-      var LC = st.layout; // 第二十五批：读合并图命名空间 layout
-      var allLay = Math.max(lays[0].leftReserve, lays[1].leftReserve, lays[2].leftReserve, lays[3].leftReserve);
-      var ML = Math.max(S(8, sc), allLay);                    // 左缘：四格标题取最大，Y 标题同一条竖线
-      // 标签空间保险系数 1.2+4：浏览器 canvas 实测标签宽大于 SSR 0.6em 估算（'M'≈0.7em），贴边会被切
-      var pdfRot2 = opts.pdfLabelRotate || 0; // 问题4：PDF 强制大旋转角（标签粘连修复）
-      var XLBL = Math.ceil(xLabelSpace(sc, names.length, names, pdfRot2 || undefined) * 1.1) + 3;
-      var MR = Math.max(S(8, sc), XLBL);                     // 右缘：X 标签旋转伸出 plot 的部分
-      var MT = S(LC.padTop, sc);
-      var MB = Math.max(S(LC.padBottom, sc), XLBL);          // 下缘：X 标签
-      var GUT = S(LC.gutter, sc);                             // 中缝：像素基数（第二十四批读 layout）
-      var VGAP = S(LC.vgap, sc);                              // 行距
-      // 中缝防长标签伸入：rotate -30° 时标签右缘相对 tick 伸出 ≈ 宽×cos(30°)×0.5
-      var rot = names.length > 6 ? 30 : (names.length > 3 ? 20 : 0);
-      if (rot > 0) {
-        var mx2 = 'MMMMMMMMMMMM…';
-        names.forEach(function (n) { var s3 = String(n); if (s3.length > 12) s3 = s3.slice(0, 12) + '…'; if (s3.length > mx2.length) mx2 = s3; });
-        var reach = textWidth(mx2, S(12.5, sc)) * Math.cos(rot * Math.PI / 180) * 0.5 + 4;
-        GUT = Math.max(GUT, reach);
-      }
-      // 第二十批：中缝还需容纳右列 y 轴标题——标题中心在右列 grid.left − allNameGap，左缘再减标题半宽，
-      // 必须 ≥ 左列 plot 右缘，否则「Voc (V)」「FF (%)」伸进左图（用户实测复制/放大后右列标题与左图重叠）
-      var titleHalf = Math.ceil(titleFs * 0.5);
-      GUT = Math.max(GUT, Math.ceil(allNameGap) + titleHalf + S(8, sc));
-      // 格式修改1/第二十四批：中缝占整图宽 gutterPct%（页面 + 导出保底）
-      GUT = Math.max(GUT, Math.round(W * LC.gutterPct / 100));
-      // 行间总空间 = 上排 X 标签高 + 微距（上排旋转标签画在 plot 下方，必须预留——否则伸进下排图重叠）
-      var VROW = XLBL + VGAP;
-      // V2 收尾：__pageMode 子图尺寸恒定（PLOT_W0/PLOT_H0 基准），容器整卡随内容自适应（图变大/变小，plot 不变形）
-      var plotW, plotH, __needW, __needH;
-      if (opts.__pageMode) {
-        plotW = PLOT_W0;
-        plotH = PLOT_H0;
-        __needW = Math.round(ML + MR + GUT + 2 * plotW);
-        __needH = Math.round(MT + MB + VROW + 2 * plotH);
-      } else {
-        plotW = (W - ML - MR - GUT) / 2;
-        plotH = (H - MT - MB - VROW) / 2;
-      }
-      var xOff = S(st.xLabelOffset || 0, sc); // t6：X 轴横向偏移（导出/灯箱/PDF 像素 grid 生效；页面百分比 grid 由 xLabelRotate 调节）
+    var LC = st.layout || {};
+    var ML = Math.round(S(LC.padLeft != null ? LC.padLeft : 96, sc));
+    var MR = Math.round(S(LC.padRight != null ? LC.padRight : 36, sc));
+    var MT = Math.round(S(LC.padTop != null ? LC.padTop : 18, sc));
+    var MB = Math.round(S(LC.padBottom != null ? LC.padBottom : 76, sc));
+    var GUT = Math.round(S(LC.gutter != null ? LC.gutter : 120, sc));
+    var VROW = Math.round(S(LC.vgap != null ? LC.vgap : 76, sc));
+    var plotW, plotH, __needW, __needH, grids;
+    if (!opts.fixedCanvas) {
+      // 锁定子图 4:3 目标宽高比（PLOT_W0 × PLOT_H0），页面/预览/导出共用同一解耦总尺寸模型
+      plotW = Math.round(S(PLOT_W0, sc));
+      plotH = Math.round(S(PLOT_H0, sc));
+      __needW = ML + MR + GUT + 2 * plotW;
+      __needH = MT + MB + VROW + 2 * plotH;
       grids = [
-        { left: ML + xOff,         width: plotW, top: MT,                 height: plotH, containLabel: false }, // 左上 PCE
-        { left: ML + plotW + GUT + xOff, width: plotW, top: MT,                 height: plotH, containLabel: false }, // 右上 Voc
-        { left: ML + xOff,         width: plotW, top: MT + plotH + VROW,  height: plotH, containLabel: false }, // 左下 Jsc
-        { left: ML + plotW + GUT + xOff, width: plotW, top: MT + plotH + VROW,  height: plotH, containLabel: false }  // 右下 FF
+        { left: ML, right: MR + plotW + GUT, top: MT, bottom: MB + plotH + VROW, containLabel: false }, // 左上 PCE
+        { left: ML + plotW + GUT, right: MR, top: MT, bottom: MB + plotH + VROW, containLabel: false }, // 右上 Voc
+        { left: ML, right: MR + plotW + GUT, top: MT + plotH + VROW, bottom: MB, containLabel: false }, // 左下 Jsc
+        { left: ML + plotW + GUT, right: MR, top: MT + plotH + VROW, bottom: MB, containLabel: false }  // 右下 FF
       ];
     } else {
-      // 第二十四批：页面 grid 按 layout.combined.gutterPct 动态算（格式修改1 后默认 10%）
-      // W1 = (84 - gPct)/2 每列宽（左右留 7%/9% 给 Y 标题与右边距）；左列 right = 93 - W1；右列 left = 7 + W1 + gPct
-      var gPct = st.layout.gutterPct;
-      var W1 = (84 - gPct) / 2;
+      // 固定容器（如灯箱）：在可用区域内按 4:3 比例等比适配并居中，绝不挤压变形
+      var W = opts.exportW || 1400, H = opts.exportH || 980;
+      var availW = Math.max(120, (W - ML - MR - GUT) / 2);
+      var availH = Math.max(90, (H - MT - MB - VROW) / 2);
+      plotW = Math.min(availW, availH * COMBINED_R);
+      plotH = plotW / COMBINED_R;
+      var leftStart = ML + Math.max(0, availW - plotW);
+      var topStart = MT + Math.max(0, availH - plotH);
       grids = [
-        { left: '7%', right: (93 - W1) + '%', top: '4%', bottom: '58%', containLabel: true },
-        { left: (7 + W1 + gPct) + '%', right: '9%', top: '4%', bottom: '58%', containLabel: true },
-        { left: '7%', right: (93 - W1) + '%', top: '48%', bottom: '14%', containLabel: true },
-        { left: (7 + W1 + gPct) + '%', right: '9%', top: '48%', bottom: '14%', containLabel: true }
+        { left: leftStart,               width: plotW, top: topStart,                 height: plotH, containLabel: false },
+        { left: leftStart + plotW + GUT, width: plotW, top: topStart,                 height: plotH, containLabel: false },
+        { left: leftStart,               width: plotW, top: topStart + plotH + VROW,  height: plotH, containLabel: false },
+        { left: leftStart + plotW + GUT, width: plotW, top: topStart + plotH + VROW,  height: plotH, containLabel: false }
       ];
     }
     var xAxis = [], yAxis = [], series = [];
@@ -899,7 +976,7 @@
       xAxis.push(emptyAxis(true, names, sc));
       yAxis.push(yMain);
       yAxis.push(emptyAxis(false, undefined, sc));
-      series = series.concat(seriesFor(keys[g], conditions, opts, g, ranges[g])); // V3：传 per-key Y 范围（截断超界箱体）
+      series = series.concat(seriesFor(keys[g], conditions, opts, g, ranges[g], plotW));
     }
     // 各格 x/y 轴与 grid 的对应：轴索引 = g*2（主）、g*2+1（边框）
     for (var i = 0; i < 4; i++) {
@@ -915,49 +992,153 @@
       xAxis: xAxis,
       yAxis: yAxis,
       series: series,
-      __needW: __needW, __needH: __needH // V2 收尾：页面容器目标尺寸（导出为 undefined 保持固定）
+      __needW: __needW, __needH: __needH // V2 收尾：页面/预览/导出目标尺寸（fixedCanvas 为 undefined）
     };
   }
 
-  var COMBINED_R = 1.33; // V2 收尾：合并图子图目标宽高比（1400×980 默认布局推导）
-  var PLOT_W0 = 340, PLOT_H0 = 256; // V2 收尾：页面模式子图目标尺寸（对应 4:3 子图观感，gap 变化时保持恒定）
-  var JV_PLOT_H0 = 250, JV_PLOT_W0 = 380; // V3：JV plot 宽高恒定（页面/预览）
-  var SB_PLOT_H0 = 240; // V2 收尾：箱线单图页面 plot 高恒定（宽度受卡片网格布局限制）
-  var OV_PLOT_W0 = 1000, OV_PLOT_H0 = 440; // V2 收尾：叠加图页面 plot 恒定（独占整行宽度自由）
+  var COMBINED_R = 340 / 256; // V2 收尾：合并图子图锁定 4:3 目标宽高比
+  var PLOT_W0 = 340, PLOT_H0 = 256; // V2 收尾：合并图子图基准尺寸（gap 变化时保持恒定）
+  var SB_PLOT_W0 = 360, SB_PLOT_H0 = 240; // 单图基准绘图区（预览/导出与页面高一致）
+  var JV_PLOT_H0 = 250, JV_PLOT_W0 = 380; // V3：JV 页面 plot 宽高恒定
+  var JV_EXP_PLOT_W0 = 270, JV_EXP_PLOT_H0 = 226; // JV 导出/预览基准绘图区（在 scale=800/368 下对应 800×652 默认总画布）
+  var OV_PLOT_W0 = 1000, OV_PLOT_H0 = 440; // V2 收尾：叠加图页面 plot 恒定
+  var OV_EXP_PLOT_W0 = 592, OV_EXP_PLOT_H0 = 274; // 叠加图导出/预览基准绘图区（在 scale=2 下对应 1400×700 默认总画布）
 
-  /** 2×2 合并图（V2 收尾：页面模式也走像素 grid——读容器实际尺寸，layout 参数页面与预览/导出一致生效；
-   *  容器尺寸随内容自适应：gap/字号/留白变化只改变图卡大小，子图（plot）恒定不变形） */
+  /** 2×2 合并图：页面/预览/导出统一锁定子图 4:3 比例，按内容边距自适应总尺寸（预览与导出完全同源一致） */
   function renderCombinedBoxplot(dom, conditions, opts) {
     opts = opts || {};
-    if (!opts.exportMode) {
-      var w = dom && dom.offsetWidth ? dom.offsetWidth : 850;
-      var h = dom && dom.offsetHeight ? dom.offsetHeight : 595;
-      opts = Object.assign({}, opts, { exportMode: true, __pageMode: true, exportW: w, exportH: h });
+    var isPage = !opts.exportMode;
+    if (isPage) {
+      opts = Object.assign({}, opts, { exportMode: true, __pageMode: true, scale: opts.scale || 1 });
     }
-    // V3：两阶段构建——option 的 grid 必须按容器最终尺寸计算（灯箱/导出保持 exportMode 布局，不进入 __pageMode）
     var opt = buildCombinedOption(conditions, opts);
-    if (opt && opt.__needH && dom) {
-      // 先按当前 exportW 试算 → 设置容器 → 尺寸变化则用最终尺寸重建 option
-      var curW = dom.offsetWidth || 0, curH = dom.offsetHeight || 0;
-      var changed = false;
-      if (Math.abs(curW - opt.__needW) > 4) { dom.style.width = opt.__needW + 'px'; changed = true; }
-      if (Math.abs(curH - opt.__needH) > 4) { dom.style.height = opt.__needH + 'px'; changed = true; }
-      if (changed) {
-        var w2 = dom.offsetWidth, h2 = dom.offsetHeight;
-        if (w2 > 100 && h2 > 100) {
-          opt = buildCombinedOption(conditions, Object.assign({}, opts, { exportW: w2, exportH: h2 }));
-        }
+    if (isPage && dom && opt.__needW) {
+      var parentW = (dom.parentElement && dom.parentElement.clientWidth) ? dom.parentElement.clientWidth - 24 : 0;
+      var maxAvail = parentW > 200 ? Math.min(parentW, 1400) : 1400;
+      if (opt.__needW > maxAvail) {
+        var fitSc = Math.max(0.45, maxAvail / opt.__needW);
+        opt = buildCombinedOption(conditions, Object.assign({}, opts, { scale: fitSc }));
       }
     }
-    var chart = echarts.init(dom, null, { renderer: 'svg' });
-    chart.setOption(opt);
-    return chart;
+    if (dom && opt && opt.__needW && opt.__needH && !opts.fixedCanvas) {
+      var curW = dom.offsetWidth || 0, curH = dom.offsetHeight || 0;
+      if (Math.abs(curW - opt.__needW) >= 1) dom.style.width = opt.__needW + 'px';
+      if (Math.abs(curH - opt.__needH) >= 1) dom.style.height = opt.__needH + 'px';
+    }
+    return updateChart(dom, opt);
   }
 
   /* ================================================================
    * 8.5 JV 折线图（每条件最高器件，正反扫两条曲线）
    * 默认聚焦第四象限（V≥0、J≤0 发电工作区），全范围可切换
    * ================================================================ */
+  /** JV 两类图解耦边距：严格读取 st.layout，不随字号/标签/标题间距联动。 */
+  function jvMargins(st, sc, kind) {
+    var L = (st && st.layout) || {};
+    var def = kind === 'jvOverlay' ? { left: 84, right: 24, top: 18, bottom: 58 } : { left: 78, right: 20, top: 18, bottom: 56 };
+    return {
+      left: Math.round(S(L.padLeft != null ? L.padLeft : def.left, sc)),
+      right: Math.round(S(L.padRight != null ? L.padRight : def.right, sc)),
+      top: Math.round(S(L.padTop != null ? L.padTop : def.top, sc)),
+      bottom: Math.round(S(L.padBottom != null ? L.padBottom : def.bottom, sc))
+    };
+  }
+
+  /** 为当前样式（字号、标签旋转、偏移、坐标轴方向与标题间距）一次性计算安全像素布局，结果写入 st.layout 后仍保持完全解耦。 */
+  function clampEven(v, min, max) {
+    var r = Math.ceil(v / 2) * 2;
+    return Math.max(min, Math.min(max, r));
+  }
+  function yAxisReservePx(labels, yTickFs, titleFs, yMargin, sc) {
+    var lay = yTitleLayout(labels, yTickFs, titleFs, yMargin, sc);
+    var longest = '0.00';
+    (labels || []).forEach(function (t) { if (String(t).length > longest.length) longest = String(t); });
+    var labelW = textWidth(longest, yTickFs);
+    return Math.max(lay.leftReserve, Math.ceil(yMargin + labelW + S(8, sc || 1)));
+  }
+  function computeAutoLayout(kind, conditions, opts) {
+    opts = opts || {};
+    conditions = conditions || [];
+    var sc = 1;
+    var st = chartStyle[kind] || chartStyle.single;
+    styleNS = st;
+    var names = conditions.map(function (c) { return c.displayName || c.name; });
+    var yTickFs = S(st.yTickFontSize != null ? st.yTickFontSize : st.tickFontSize, sc);
+    var xTickFs = S(st.xTickFontSize != null ? st.xTickFontSize : st.tickFontSize, sc);
+    var titleFs = S(st.titleFontSize, sc);
+    var yMargin = st.yLabelGap != null ? S(st.yLabelGap, sc) : S(8, sc);
+    var yOnRight = st.yTitlePos === 'right';
+    var topTickMin = Math.ceil(yTickFs * 0.65);
+    if (kind === 'combined') {
+      var resList = ['pce', 'voc', 'jsc', 'ff'].map(function (k) {
+        var valuesList = conditions.map(function (c) { return c.devices.filter(isActiveDev).map(function (d) { return paramOf(k, d); }); });
+        var range = applyYRangeForKey(k, st, niceAxisRange(valuesList));
+        if (range.min !== undefined) return yAxisReservePx(tickLabels(range.min, range.max, range.step), yTickFs, titleFs, yMargin, sc);
+        return 80;
+      });
+      var allLay = Math.max(resList[0], resList[1], resList[2], resList[3]);
+      var XLBL = Math.ceil(xLabelSpace(sc, names.length, names) * 1.1) + 4;
+      var halfBand = names.length > 0 ? Math.floor(PLOT_W0 / (2 * names.length) * 0.8) : 0;
+      var leftOver = Math.max(0, xLabelReach(sc, names, undefined, undefined, 'left') - halfBand);
+      var rightOver = Math.max(0, xLabelReach(sc, names, undefined, undefined, 'right') - halfBand);
+      return {
+        padLeft: clampEven(Math.max(18, yOnRight ? 18 : allLay, leftOver + 8), 10, 220),
+        padRight: clampEven(Math.max(18, yOnRight ? allLay : 18, rightOver + 8), 8, 220),
+        padTop: clampEven(Math.max(18, topTickMin), 4, 120),
+        padBottom: clampEven(XLBL + 12, 12, 240),
+        vgap: clampEven(Math.max(XLBL + 18, topTickMin + 12), 16, 220),
+        gutter: clampEven(Math.max(36, (yOnRight ? Math.max(allLay, rightOver) + leftOver : rightOver + Math.max(allLay, leftOver)) + 16), 20, 260)
+      };
+    }
+    if (kind === 'single') {
+      var keysSingle = opts.paramKey ? [opts.paramKey] : ['pce', 'voc', 'jsc', 'ff'];
+      var maxLay = 60;
+      keysSingle.forEach(function (k) {
+        var valuesList = conditions.map(function (c) { return c.devices.filter(isActiveDev).map(function (d) { return paramOf(k, d); }); });
+        var range = k === 'rsh' ? { min: undefined } : applyYRangeForKey(k, st, niceAxisRange(valuesList));
+        if (range.min !== undefined) {
+          var res = yAxisReservePx(tickLabels(range.min, range.max, range.step), yTickFs, titleFs, yMargin, sc);
+          if (res > maxLay) maxLay = res;
+        }
+      });
+      var XLBLs = Math.ceil(xLabelSpace(sc, names.length, names) * 1.1) + 4;
+      var halfBandS = names.length > 0 ? Math.floor(SB_PLOT_W0 / (2 * names.length) * 0.8) : 0;
+      var leftOverS = Math.max(0, xLabelReach(sc, names, undefined, undefined, 'left') - halfBandS);
+      var rightOverS = Math.max(0, xLabelReach(sc, names, undefined, undefined, 'right') - halfBandS);
+      return {
+        padLeft: clampEven(Math.max(18, yOnRight ? 18 : maxLay, leftOverS + 8), 10, 200),
+        padRight: clampEven(Math.max(18, yOnRight ? maxLay : 18, rightOverS + 8), 8, 200),
+        padTop: clampEven(Math.max(14, topTickMin), 4, 120),
+        padBottom: clampEven(XLBLs + 12, 12, 220)
+      };
+    }
+    var jMin = Infinity, jMax = -Infinity;
+    conditions.forEach(function (c) {
+      var d = (c && c.devices) ? c.devices[c.maxDeviceIndex] : null;
+      if (!d) return;
+      [d.fwd && d.fwd.points, d.rev && d.rev.points].forEach(function (pts) {
+        if (!pts) return;
+        pts.forEach(function (p) { if (P.isNum(p[2])) { if (p[2] < jMin) jMin = p[2]; if (p[2] > jMax) jMax = p[2]; } });
+      });
+    });
+    var jLabels = isFinite(jMin) ? [jMin.toFixed(2), Math.max(2, Math.abs(jMin) * 0.08, jMax).toFixed(2), '0.00'] : ['-30.00', '10.00', '0.00'];
+    var jLay = yAxisReservePx(jLabels, yTickFs, titleFs, yMargin, sc);
+    var xLabelGap = st.xLabelGap != null ? st.xLabelGap : 4;
+    var xTitleGap = st.xTitleGap > 0 ? st.xTitleGap : 28;
+    var titleSpace = Math.max(xTickFs + xLabelGap, xTitleGap + titleFs * 0.6) + 12;
+    var xOnTop = st.xTitlePos === 'top';
+    var xOff = st.xLabelOffset || 0;
+    var xEdgeReach = Math.ceil(textWidth('-0.10', xTickFs) * 0.55) + 8;
+    var xLeftExtra = xEdgeReach + Math.max(0, -xOff);
+    var xRightExtra = xEdgeReach + Math.max(0, xOff);
+    return {
+      padLeft: clampEven(Math.max(yOnRight ? 20 : jLay + 6, xLeftExtra), 10, 180),
+      padRight: clampEven(Math.max(yOnRight ? jLay + 6 : 20, xRightExtra), 8, 180),
+      padTop: clampEven(Math.max(xOnTop ? titleSpace + 6 : 18, topTickMin), 8, 140),
+      padBottom: clampEven(Math.max(xOnTop ? 18 : titleSpace + 6, topTickMin), 12, 160)
+    };
+  }
+
   function buildJVOption(cond, opts) {
     opts = opts || {};
     var sc = opts.scale || 1; // 第十七批：尺寸缩放
@@ -972,12 +1153,12 @@
     var maxDev = cond.devices[devIdx];
     var fwdPts = (maxDev && maxDev.fwd && maxDev.fwd.points) || [];
     var revPts = (maxDev && maxDev.rev && maxDev.rev.points) || [];
-    var fwdEff = condEff(cond, 'fwd');
-    var revEff = condEff(cond, 'rev');
+    var fwdEff = condEff(cond, 'fwd', devIdx);
+    var revEff = condEff(cond, 'rev', devIdx);
+    var fwdEffText = P.isNum(fwdEff) ? P.roundSigText(fwdEff) : '—';
+    var revEffText = P.isNum(revEff) ? P.roundSigText(revEff) : '—';
     // 第二十五批：条件色优先 condColors[displayName||name]，否则调色板
-    var color = (chartStyle.condColors && chartStyle.condColors[cond.displayName || cond.name])
-      ? chartStyle.condColors[cond.displayName || cond.name]
-      : opts.chartColor(opts.condIndex || 0);
+    var color = conditionColor(cond.displayName || cond.name) || opts.chartColor(opts.condIndex || 0);
     // 数据范围（提前计算：series 构建需要 focused 决定 markLine）
     var vMin = Infinity, vMax = -Infinity, jMin = Infinity, jMax = -Infinity;
     [fwdPts, revPts].forEach(function (pts) {
@@ -996,7 +1177,7 @@
     var condLabel = (cond.displayName || cond.name) + ' · '; // 单方向时的图例：条件名 + 效率
     if (fwdPts.length) {
       series.push({
-        name: hasBoth ? 'Forward (Efficiency: ' + P.roundSigText(fwdEff) + '%)' : condLabel + P.roundSigText(fwdEff) + '%',
+        name: hasBoth ? 'Forward (Efficiency: ' + fwdEffText + '%)' : condLabel + fwdEffText + '%',
         type: 'line',
         data: fwdPts.map(function (p) { return [p[0], p[2]]; }),
         showSymbol: false,
@@ -1007,7 +1188,7 @@
     }
     if (revPts.length) {
       series.push({
-        name: hasBoth ? 'Reverse (Efficiency: ' + P.roundSigText(revEff) + '%)' : condLabel + P.roundSigText(revEff) + '%',
+        name: hasBoth ? 'Reverse (Efficiency: ' + revEffText + '%)' : condLabel + revEffText + '%',
         type: 'line',
         data: revPts.map(function (p) { return [p[0], p[2]]; }),
         showSymbol: false,
@@ -1053,8 +1234,10 @@
     var yTickFs = S(st.yTickFontSize != null ? st.yTickFontSize : st.tickFontSize, sc);
     var xTickFs = S(st.xTickFontSize != null ? st.xTickFontSize : st.tickFontSize, sc);
     var yTitleFs = S(st.titleFontSize, sc); // 第二十五批：JV 命名空间默认 11/13
-    var lay = yTitleLayout([yMin.toFixed(2), yMax.toFixed(2), (0).toFixed(2)], yTickFs, yTitleFs, S(8, sc), sc);
+    var yMarginJv = st.yLabelGap != null ? S(st.yLabelGap, sc) : S(8, sc);
+    var lay = yTitleLayout([yMin.toFixed(2), yMax.toFixed(2), (0).toFixed(2)], yTickFs, yTitleFs, yMarginJv, sc);
     var tt = yAxisTitle(opts.axisTitlePos, yTitleFs, lay.nameGap, sc);
+    var margins = jvMargins(st, sc, 'jv');
     // X 轴标签：最多 2 位小数、去尾零（0.20 显示 0.2）
     var xLabel = function (v) { return String(Number(v.toFixed(2))); };
     return {
@@ -1064,33 +1247,27 @@
       // 第三十二批：grid 边距与图例位置统一在此计算——图例放「y=0 参考线正下方、plot 左部空白区」
       // （J -0.6~-8、V<0.5 无曲线），彻底不挡参考线/曲线/轴线
       grid: (function () {
-        var xTitleBase = S(11, sc) + S(4, sc) + S(28, sc) + S(12, sc) * 0.6; // 页面档（nameGap 28）
-        var isExport = opts.exportMode && (opts.exportW || 0) >= 600;
-        var vTop = isExport
-          ? S(14, sc)
-          : Math.max(S(st.layout.padTop, sc), xTitleBase);
-        var vBottom = isExport
-          ? Math.max(S(20, sc), S(20, sc) + S(10, sc) * 0.6 + S(2, sc))
-          : Math.max(S(st.layout.padBottom, sc), xTitleBase);
-        var gridLeft = Math.max(S(st.layout.padLeft, sc), lay.leftReserve) + S(st.xLabelOffset || 0, sc); // P5-收尾：X 标签偏移（JV 支持）
+        var vTop = margins.top, vBottom = margins.bottom, gridLeft = margins.left;
         var g = {
           left: gridLeft,
-          right: S(st.layout.padRight, sc),
+          right: margins.right,
           top: vTop,
           bottom: vBottom,
-          containLabel: true
+          containLabel: false
         };
-        if (opts.__pageMode) {
-          // V3：JV 页面/预览 plot 宽高恒定（380×250），容器宽高自适应（修偏右/曲线压平）
-          g.width = JV_PLOT_W0;
-          g.height = JV_PLOT_H0;
-          g.containLabel = false;
-          g.__needW = Math.round(gridLeft + JV_PLOT_W0 + S(st.layout.padRight, sc));
-          g.__needH = Math.round(vTop + JV_PLOT_H0 + vBottom);
+        var plotH;
+        if (!opts.fixedCanvas && (opts.__pageMode || opts.exportMode)) {
+          // V3 / 解耦布局：JV 页面与预览/导出均锁定绘图区宽高，容器按独立边距自适应
+          var jvW = opts.__pageMode ? JV_PLOT_W0 : Math.round(S(JV_EXP_PLOT_W0, sc));
+          var jvH = opts.__pageMode ? JV_PLOT_H0 : Math.round(S(JV_EXP_PLOT_H0, sc));
+          g.__needW = gridLeft + jvW + margins.right;
+          g.__needH = vTop + jvH + vBottom;
+          plotH = jvH;
+        } else {
+          var H = opts.exportH || 340;
+          plotH = Math.max(40, H - vTop - vBottom);
         }
         // 图例：y=0 线画布 y = vTop + yMax/(yMax-yMin) × plotH；图例 top = 该线 + 4px（正下方空白区）
-        var H = opts.exportH || 340;
-        var plotH = H - vTop - vBottom;
         var y0 = vTop + (yMax / (yMax - yMin)) * plotH;
         _jvLegendPos = { left: gridLeft + S(8, sc), top: y0 + S(4, sc) };
         return g;
@@ -1118,11 +1295,11 @@
           type: 'value', name: 'Volt (V)', min: xMin, max: xMax,
           position: st.xTitlePos === 'top' ? 'top' : 'bottom', // 第三十七批（第三）：X 标题/轴位置
           interval: (st.xInterval != null && st.xInterval > 0) ? st.xInterval : (focused ? undefined : 0.2), // 聚焦：自动刻度（起点 -0.1 非 0.2 倍数）；全范围：固定 0.2；手动覆盖优先
-          nameLocation: 'middle', nameGap: st.xTitleGap > 0 ? S(st.xTitleGap, sc) : ((opts.exportMode && (opts.exportW || 0) >= 600) ? S(20, sc) : S(28, sc)), // 第三十批：导出 20；第三十七批（第三）xTitleGap 手动覆盖
-          nameTextStyle: { fontSize: S(12, sc), fontWeight: 'bold', fontFamily: FONT },
+          nameLocation: 'middle', nameGap: st.xTitleGap > 0 ? S(st.xTitleGap, sc) : S(28, sc),
+          nameTextStyle: { fontSize: yTitleFs, fontWeight: st.titleBold ? 'bold' : 'normal', fontFamily: FONT },
           axisLine: { show: true, onZero: false, lineStyle: axisLineStyle(sc) }, // 轴线画在底部边缘满宽（onZero 须在 axisLine 内）
           axisTick: { show: true, inside: true, lineStyle: { color: st.tickColor } }, // 第二十五批：读 JV 命名空间刻度色
-          axisLabel: { show: true, fontSize: xTickFs, formatter: xLabel, margin: (st.xLabelGap > 0 ? S(st.xLabelGap, sc) : (st.labelGap > 0 ? S(st.labelGap, sc) : S(3, sc))), color: st.labelColor }, // P5-收尾：X 刻度字号/间距读拆分字段（回退旧 labelGap）
+          axisLabel: { show: true, fontSize: xTickFs, formatter: xLabel, margin: (st.xLabelGap != null ? S(st.xLabelGap, sc) : (st.labelGap > 0 ? S(st.labelGap, sc) : S(4, sc))), padding: st.xLabelOffset ? [0, -S(st.xLabelOffset, sc), 0, S(st.xLabelOffset, sc)] : undefined, color: st.labelColor }, // P5-收尾：X 刻度字号/间距读拆分字段（回退旧 labelGap）
           splitLine: { show: false }
         },
         valueFrameAxis(st.xTitlePos === 'top' ? 'bottom' : 'top', xMin, xMax, sc) // 第三十七批（第三）：主轴换侧时框轴反向
@@ -1137,10 +1314,10 @@
           axisLine: { show: true, onZero: false, lineStyle: axisLineStyle(sc) }, // 轴线画在左侧边缘满高
           axisTick: { show: true, inside: true, lineStyle: { color: st.tickColor } }, // 第二十五批：读 JV 命名空间刻度色
           // 第十三批：toFixed(2) 统一标签宽度 + margin 防贴线；第十七批：乘 sc；第三十七批（第三）yLabelGap 可调
-          axisLabel: { show: true, fontSize: yTickFs, formatter: function (v) { return v.toFixed(2); }, margin: st.yLabelGap > 0 ? S(st.yLabelGap, sc) : S(8, sc), color: st.labelColor },
+          axisLabel: { show: true, fontSize: yTickFs, formatter: function (v) { return v.toFixed(2); }, margin: st.yLabelGap != null ? S(st.yLabelGap, sc) : S(8, sc), color: st.labelColor },
           splitLine: { show: false }
         },
-        valueFrameAxis('right', yMin, yMax, sc)
+        valueFrameAxis(st.yTitlePos === 'right' ? 'left' : 'right', yMin, yMax, sc)
       ],
       series: series
     };
@@ -1168,11 +1345,9 @@
       });
       if (!best) return;
       var pts = dir === 'fwd' ? (best.fwd && best.fwd.points) || []
-        : dir === 'both' ? (best.rev && best.rev.points) || []
+        : dir === 'both' ? ((best.fwd && best.fwd.points) || []).concat((best.rev && best.rev.points) || [])
         : (best.rev && best.rev.points) || []; // rev 默认
-      var color = (chartStyle.condColors && chartStyle.condColors[cond.displayName || cond.name])
-        ? chartStyle.condColors[cond.displayName || cond.name]
-        : opts.chartColor(ci);
+      var color = conditionColor(cond.displayName || cond.name) || opts.chartColor(ci);
       entries.push({ cond: cond, dev: best, pts: pts, eff: bestEff, color: color, idx: ci });
     });
     if (!entries.length) return null;
@@ -1204,19 +1379,18 @@
         });
         if (revPts.length) series.push({
           name: label + ' Reverse', type: 'line', data: revPts.map(function (p) { return [p[0], p[2]]; }),
-          showSymbol: false, lineStyle: { color: en.color, width: S(st.jvRevLineWidth, sc) }, itemStyle: { color: en.color },
-          markLine: series.length === 0 ? refLine : undefined
+          showSymbol: false, lineStyle: { color: en.color, width: S(st.jvRevLineWidth, sc) }, itemStyle: { color: en.color }
         });
       } else {
         if (en.pts.length) series.push({
           name: label, type: 'line', data: en.pts.map(function (p) { return [p[0], p[2]]; }),
           showSymbol: false, lineStyle: { color: en.color, width: dir === 'fwd' ? S(st.jvFwdLineWidth, sc) : S(st.jvRevLineWidth, sc), type: dir === 'fwd' ? st.jvFwdDash : 'solid' },
-          itemStyle: { color: en.color },
-          markLine: series.length === 0 ? refLine : undefined
+          itemStyle: { color: en.color }
         });
       }
     });
     if (!series.length) return null;
+    series[0].markLine = refLine; // Forward/Reverse/Both 均在首个实际系列上绘制一次参考线。
     // 轴：聚焦四象限（整体范围）
     var xMin, xMax, yMin, yMax;
     if (focused) {
@@ -1228,6 +1402,10 @@
       var xPad = (vMax - vMin) * 0.02 || 0.01, yPad = (jMax - jMin) * 0.02 || 0.01;
       xMin = vMin - xPad; xMax = vMax + xPad; yMin = jMin - yPad; yMax = jMax + yPad;
     }
+    if (st.xMin != null) xMin = st.xMin;
+    if (st.xMax != null) xMax = st.xMax;
+    if (st.yMin != null) yMin = st.yMin;
+    if (st.yMax != null) yMax = st.yMax;
     var yStep = Math.abs(jMin) > 12 ? 5 : 2;
     if (st.yInterval != null && st.yInterval > 0) yStep = st.yInterval;
     if (st.yMin == null) yMin = snapDown(yMin, yStep);
@@ -1237,12 +1415,12 @@
     var yTickFs = S(st.yTickFontSize != null ? st.yTickFontSize : st.tickFontSize, sc); // P5-收尾：拆分字段优先
     var xTickFs = S(st.xTickFontSize != null ? st.xTickFontSize : st.tickFontSize, sc);
     var yTitleFs = S(st.titleFontSize, sc);
-    var lay = yTitleLayout([yMin.toFixed(2), yMax.toFixed(2), (0).toFixed(2)], yTickFs, yTitleFs, S(8, sc), sc);
+    var yMarginOv = st.yLabelGap != null ? S(st.yLabelGap, sc) : S(8, sc);
+    var lay = yTitleLayout([yMin.toFixed(2), yMax.toFixed(2), (0).toFixed(2)], yTickFs, yTitleFs, yMarginOv, sc);
     var tt = yAxisTitle(opts.axisTitlePos, yTitleFs, lay.nameGap, sc);
     var xLabel = function (v) { return String(Number(v.toFixed(2))); };
-    var gTop = Math.max(S(st.layout.padTop, sc), S(11, sc) + S(4, sc) + S(28, sc) + S(12, sc) * 0.6);
-    var gBottom = Math.max(S(st.layout.padBottom, sc), S(11, sc) + S(4, sc) + S(28, sc) + S(12, sc) * 0.6);
-    var gLeft = Math.max(S(st.layout.padLeft, sc), lay.leftReserve) + S(st.xLabelOffset || 0, sc); // P5-收尾：X 标签偏移
+    var margins = jvMargins(st, sc, 'jvOverlay');
+    var gTop = margins.top, gBottom = margins.bottom, gLeft = margins.left, gRight = margins.right;
     return {
       backgroundColor: '#ffffff',
       textStyle: { fontFamily: FONT },
@@ -1251,26 +1429,26 @@
         if (!ps || !ps.length) return '';
         var head = 'V = ' + Number(ps[0].axisValue.toFixed(3)) + ' V';
         var rows = ps.map(function (p) {
-          return '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:' + p.color + ';margin-right:4px"></span>' + p.seriesName + '：<b>' + p.value[1].toFixed(2) + '</b> mA/cm²';
+          return '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:' + tooltipText(p.color) + ';margin-right:4px"></span>' + tooltipText(p.seriesName) + '：<b>' + p.value[1].toFixed(2) + '</b> mA/cm²';
         });
         return '<div style="font-size:12px;line-height:1.7">' + head + '<br>' + rows.join('<br>') + '</div>';
       } },
       grid: (function() {
-        var g = { left: gLeft, right: 130, top: gTop, bottom: gBottom, containLabel: true };
-        if (opts.__pageMode) {
-          // V2 收尾：叠加图页面 plot 恒定，容器宽高自适应（独占整行宽度自由）
-          g.width = OV_PLOT_W0;
-          g.height = OV_PLOT_H0;
-          g.containLabel = false;
-          g.__needW = Math.round(gLeft + OV_PLOT_W0 + 130);
-          g.__needH = Math.round(gTop + OV_PLOT_H0 + gBottom);
+        var g = { left: gLeft, right: gRight, top: gTop, bottom: gBottom, containLabel: false };
+        if (!opts.fixedCanvas && (opts.__pageMode || opts.exportMode)) {
+          // V2 收尾 / 解耦布局：叠加图 plot 恒定，容器按独立边距自适应
+          var ovW = opts.__pageMode ? OV_PLOT_W0 : Math.round(S(OV_EXP_PLOT_W0, sc));
+          var ovH = opts.__pageMode ? OV_PLOT_H0 : Math.round(S(OV_EXP_PLOT_H0, sc));
+          g.__needW = gLeft + ovW + gRight;
+          g.__needH = gTop + ovH + gBottom;
         }
         return g;
       })(),
       legend: {
+        show: st.jvShowLegend,
         orient: 'vertical',
         right: (4 + S(st.jvLegendOffsetX || 0, sc)) + 'px', // P5-收尾：水平偏移（px，可大幅左移进图内）
-        top: (50 + S(st.jvLegendOffsetY || 0, sc) * 0.25) + '%', // P5-收尾：垂直偏移（百分比：±200 → 0~100% 全覆盖）
+        top: (50 + (st.jvLegendOffsetY || 0) * 0.25) + '%', // 百分比偏移不再乘像素 scale，保持页面/导出的相对位置
         type: 'scroll', backgroundColor: 'rgba(255,255,255,0.85)',
         borderColor: '#cbd5e1', borderWidth: 1, borderRadius: 3, padding: [4, 7],
         itemGap: S(4, sc),
@@ -1281,10 +1459,10 @@
         { type: 'value', name: 'Volt (V)', min: xMin, max: xMax, position: st.xTitlePos === 'top' ? 'top' : 'bottom',
           interval: st.xInterval != null && st.xInterval > 0 ? st.xInterval : (focused ? undefined : 0.2),
           nameLocation: 'middle', nameGap: st.xTitleGap > 0 ? S(st.xTitleGap, sc) : S(28, sc),
-          nameTextStyle: { fontSize: S(12, sc), fontWeight: 'bold', fontFamily: FONT },
+          nameTextStyle: { fontSize: yTitleFs, fontWeight: st.titleBold ? 'bold' : 'normal', fontFamily: FONT },
           axisLine: { show: true, onZero: false, lineStyle: axisLineStyle(sc) },
           axisTick: { show: true, inside: true, lineStyle: { color: st.tickColor } },
-          axisLabel: { show: true, fontSize: xTickFs, formatter: xLabel, margin: (st.xLabelGap > 0 ? S(st.xLabelGap, sc) : (st.labelGap > 0 ? S(st.labelGap, sc) : S(3, sc))), color: st.labelColor }, // P5-收尾：拆分字段
+          axisLabel: { show: true, fontSize: xTickFs, formatter: xLabel, margin: (st.xLabelGap != null ? S(st.xLabelGap, sc) : (st.labelGap > 0 ? S(st.labelGap, sc) : S(4, sc))), padding: st.xLabelOffset ? [0, -S(st.xLabelOffset, sc), 0, S(st.xLabelOffset, sc)] : undefined, color: st.labelColor }, // P5-收尾：拆分字段
           splitLine: { show: false } },
         valueFrameAxis(st.xTitlePos === 'top' ? 'bottom' : 'top', xMin, xMax, sc)
       ],
@@ -1294,9 +1472,9 @@
           nameTextStyle: tt.nameTextStyle,
           axisLine: { show: true, onZero: false, lineStyle: axisLineStyle(sc) },
           axisTick: { show: true, inside: true, lineStyle: { color: st.tickColor } },
-          axisLabel: { show: true, fontSize: yTickFs, formatter: function (v) { return v.toFixed(2); }, margin: st.yLabelGap > 0 ? S(st.yLabelGap, sc) : S(8, sc), color: st.labelColor },
+          axisLabel: { show: true, fontSize: yTickFs, formatter: function (v) { return v.toFixed(2); }, margin: st.yLabelGap != null ? S(st.yLabelGap, sc) : S(8, sc), color: st.labelColor },
           splitLine: { show: false } },
-        valueFrameAxis('right', yMin, yMax, sc)
+        valueFrameAxis(st.yTitlePos === 'right' ? 'left' : 'right', yMin, yMax, sc)
       ],
       series: series
     };
@@ -1323,32 +1501,25 @@
     }
     var opt = buildJVOption(cond, opts);
     // V3：JV 容器宽高自适应（plot 恒定）
-    if (opt && opt.grid && opt.grid.__needH && dom) {
-      var curW = dom.offsetWidth || 0, curH = dom.offsetHeight || 0;
-      if (opt.grid.__needW && Math.abs(curW - opt.grid.__needW) > 4) dom.style.width = opt.grid.__needW + 'px';
-      if (Math.abs(curH - opt.grid.__needH) > 4) dom.style.height = opt.grid.__needH + 'px';
+    if (opt && opt.grid && !opts.fixedCanvas && dom) {
+      if (opt.grid.__needW && Math.abs((dom.offsetWidth || 0) - opt.grid.__needW) >= 1) dom.style.width = opt.grid.__needW + 'px';
+      if (opt.grid.__needH && Math.abs((dom.offsetHeight || 0) - opt.grid.__needH) >= 1) dom.style.height = opt.grid.__needH + 'px';
     }
-    var chart = echarts.init(dom, null, { renderer: 'svg' });
-    chart.setOption(opt);
-    return chart;
+    return updateChart(dom, opt);
   }
 
   /** P5：多条件 JV 叠加渲染（conditions 为二次筛选后的条件数组） */
   function renderJVOverlay(dom, conditions, opts) {
     opts = opts || {};
-    if (!opts.exportMode && dom && String(dom.className || '').indexOf('style-preview-box') < 0) {
+    if (!opts.exportMode && dom) {
       opts = Object.assign({}, opts, { __pageMode: true });
-    } else if (opts.__pageMode) {
-      // 预览双传：显式 __pageMode 即启用（叠加图预览盒固定 1400×700 scale2 自适配，不参与）
     }
-    var chart = echarts.init(dom, null, { renderer: 'svg' });
     var o = buildJVOverlayOption(conditions, opts);
-    if (o && o.grid && o.grid[0] && o.grid[0].__needW && dom) {
-      if (Math.abs((dom.offsetWidth || 0) - o.grid[0].__needW) > 4) dom.style.width = o.grid[0].__needW + 'px';
-      if (Math.abs((dom.offsetHeight || 0) - o.grid[0].__needH) > 4) dom.style.height = o.grid[0].__needH + 'px';
+    if (o && o.grid && !opts.fixedCanvas && dom) {
+      if (o.grid.__needW && Math.abs((dom.offsetWidth || 0) - o.grid.__needW) >= 1) dom.style.width = o.grid.__needW + 'px';
+      if (o.grid.__needH && Math.abs((dom.offsetHeight || 0) - o.grid.__needH) >= 1) dom.style.height = o.grid.__needH + 'px';
     }
-    if (o) chart.setOption(o);
-    return chart;
+    return updateChart(dom, o);
   }
 
   /* ================================================================
@@ -1497,6 +1668,7 @@
     niceAxisRange: niceAxisRange,
     xLabelSpace: xLabelSpace,
     xLabelReach: xLabelReach,
+    resolveXRotate: resolveXRotate,
     niceStep: niceStep,
     snapDown: snapDown,
     snapUp: snapUp,
@@ -1509,6 +1681,7 @@
     saveChartStyle: saveChartStyle,
     resetChartStyle: resetChartStyle,
     applyChartStyle: applyChartStyle, // 第二十八批：外部对象深合并设置（导出 HTML 恢复用）
+    computeAutoLayout: computeAutoLayout,
     paletteColor: paletteColor
   };
 })(typeof window !== 'undefined' ? window : globalThis);

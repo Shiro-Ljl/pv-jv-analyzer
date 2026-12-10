@@ -58,6 +58,7 @@
     cells.forEach(function (c) {
       var td = document.createElement('td');
       td.textContent = c;
+      td.setAttribute('data-tsv-value', td.textContent);
       tr.appendChild(td);
     });
     tbodyOf(table).appendChild(tr);
@@ -171,6 +172,7 @@
     trMax.className = 'row-max-val cond-group-start'; // 数值加粗（用户要求）+ 第十二批：条件组分隔线
     var tdCond = document.createElement('td');
     tdCond.textContent = cond.displayName || cond.name;
+    tdCond.setAttribute('data-tsv-value', tdCond.textContent);
     tdCond.rowSpan = 2;
     tdCond.className = 'col-cond'; // 第十批：左对齐 + 加粗
     tdCond.style.background = themeColor ? shade(themeColor, 0.85) : ''; // 第八批：浅 tint 替代实底
@@ -220,7 +222,8 @@
         flag.textContent = '⚑ Base';
         flag.title = (typeof I18N !== 'undefined' && I18N.getLang() === 'en') ? 'Base condition: all other conditions are compared against it' : '基准条件（Base）：其余条件与此对比';
         tdCond.appendChild(flag);
-      } else {
+      } else if (baseInfo.avg) {
+        // 空 Base 的 condAverages 为 null；没有基准统计时不产生比较标记。
         // 被比条件：Average 行参数箭头（voc/jsc/ff/pce/hi）+ ⭐ + Condition emoji
         var keys = ['voc', 'jsc', 'ff', 'pce', 'hi'];
         var cellMap = { voc: cells[0], jsc: cells[1], ff: cells[2], pce: cells[3], hi: cells[4] };
@@ -273,6 +276,7 @@
     var headCells = reindex ? ['Device', 'Voc (V)', 'Jsc (mA/cm^2)', 'Fill Factor (%)', 'Efficiency (%)', 'HI (%)']
                             : ['', 'Device', 'Voc (V)', 'Jsc (mA/cm^2)', 'Fill Factor (%)', 'Efficiency (%)', 'HI (%)'];
     var table = buildTable(headCells); // 第七批：HI 百分比
+    if (!reindex) table.querySelector('th').setAttribute('data-tsv-skip', '1');
     table.classList.add('dense-table'); // 紧凑可读样式（改动 3）
     // P5：行点击 → 详情 JV 图切换（main.js 挂回调）
     if (opts.onSelectDev) table.__onSelectDev = opts.onSelectDev;
@@ -314,6 +318,7 @@
         // 排除/恢复按钮（32px 窄列）
         var toggleTd = document.createElement('td');
         toggleTd.className = 'exclude-cell';
+        toggleTd.setAttribute('data-tsv-skip', '1');
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'exclude-btn';
@@ -436,17 +441,20 @@
     ];
     if (!reindex) avgCells.unshift(''); // 排除列占位（与器件行对齐；打印版无排除列）
     var trAvg = addRow(table, avgCells, 'row-avg');
+    if (!reindex) trAvg.children[0].setAttribute('data-tsv-skip', '1');
 
     return table;
   }
 
   function refreshCell(td, text) {
     td.textContent = text;
+    td.setAttribute('data-tsv-value', td.textContent);
   }
 
   function makeTd(text) {
     var td = document.createElement('td');
     td.textContent = text;
+    td.setAttribute('data-tsv-value', td.textContent);
     return td;
   }
 
@@ -583,21 +591,25 @@
       var col = 0;
       for (var j = 0; j < cells.length; j++) {
         var cell = cells[j];
+        if (cell.hasAttribute('data-tsv-skip')) continue;
         while (rowSpans[col]) { line.push(''); rowSpans[col]--; col++; }
-        line.push(cell.textContent.replace('✎', '').trim());
+        // 展示标记与操作控件不属于数据；值在追加装饰之前记录，不能用删字符猜数字。
+        var value = cell.hasAttribute('data-tsv-value') ? cell.getAttribute('data-tsv-value') : cell.textContent;
+        line.push(value.trim());
         var rs = parseInt(cell.getAttribute('rowspan') || '1', 10);
-        if (rs > 1) rowSpans[col] = rs - 1;
-        col++;
+        var cs = parseInt(cell.getAttribute('colspan') || '1', 10);
+        for (var k = 0; k < cs; k++) {
+          if (k > 0) line.push('');
+          if (rs > 1) rowSpans[col] = rs - 1;
+          col++;
+        }
       }
       lines.push(line.join('\t'));
     }
     return { text: lines.join('\n'), skipped: skipped };
   }
 
-  function copyTableAsTSV(tableEl, onFail) {
-    var res = tableToTSVWithSkip(tableEl);
-    var tip = res.skipped > 0 ? '表格已复制（跳过 ' + res.skipped + ' 个已排除器件），可直接粘贴到 Excel' : '表格已复制，可直接粘贴到 Excel';
-    var text = res.text;
+  function copyText(text, tip, onFail) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () {
         showToast(tip);
@@ -607,6 +619,120 @@
     } else {
       fallbackCopy(text, tip, onFail);
     }
+  }
+
+  function copyTableAsTSV(tableEl, onFail) {
+    var res = tableToTSVWithSkip(tableEl);
+    var tip = res.skipped > 0 ? '表格已复制（跳过 ' + res.skipped + ' 个已排除器件），可直接粘贴到 Excel' : '表格已复制，可直接粘贴到 Excel';
+    copyText(res.text, tip, onFail);
+  }
+
+  function escapeHtmlCell(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /** 生成周报 PPT 简表行数据：[[条件名, 最高效率(2位小数), 平均效率(2位小数)], ...] */
+  function buildBriefRows(conditions, getDisplayName) {
+    var rows = [];
+    (conditions || []).forEach(function (cond) {
+      var name = getDisplayName ? getDisplayName(cond) : (cond.displayName || cond.name || '');
+      var maxE = cond.maxDeviceIndex >= 0 ? effOf(cond.devices[cond.maxDeviceIndex]) : null;
+      var avg = condAverages(cond);
+      var avgE = avg ? avg.pce : null;
+      rows.push([
+        String(name),
+        P.isNum(maxE) ? maxE.toFixed(2) : '—',
+        P.isNum(avgE) ? avgE.toFixed(2) : '—'
+      ]);
+    });
+    return rows;
+  }
+
+  /** 周报 PPT 简表 TSV（仅数据行、无表头）：条件名 \t 最高效率 \t 平均效率（均 2 位小数、不带 %） */
+  function buildBriefTSV(conditions, getDisplayName) {
+    return buildBriefRows(conditions, getDisplayName).map(function (r) {
+      return r.join('\t');
+    }).join('\n');
+  }
+
+  /** 周报 PPT 简表无样式 HTML 表格（供 PPT/WPS 按多单元格网格识别粘贴，保留模板样式） */
+  function buildBriefHTML(conditions, getDisplayName) {
+    var trs = buildBriefRows(conditions, getDisplayName).map(function (r) {
+      return '<tr><td>' + escapeHtmlCell(r[0]) + '</td><td>' + escapeHtmlCell(r[1]) + '</td><td>' + escapeHtmlCell(r[2]) + '</td></tr>';
+    });
+    return '<table><tbody>' + trs.join('') + '</tbody></table>';
+  }
+
+  function fallbackCopyRich(tsv, html, tip, onFail) {
+    var wrap = null;
+    var sel = window.getSelection ? window.getSelection() : null;
+    var savedRanges = [];
+    if (sel) {
+      for (var i = 0; i < sel.rangeCount; i++) savedRanges.push(sel.getRangeAt(i));
+    }
+    function onCopy(e) {
+      if (!e.clipboardData) return;
+      e.clipboardData.setData('text/html', html);
+      e.clipboardData.setData('text/plain', tsv);
+      e.preventDefault();
+    }
+    var ok = false;
+    try {
+      wrap = document.createElement('div');
+      wrap.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;user-select:text;-webkit-user-select:text;';
+      wrap.innerHTML = html;
+      document.body.appendChild(wrap);
+      if (sel && document.createRange) {
+        var range = document.createRange();
+        range.selectNodeContents(wrap);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      document.addEventListener('copy', onCopy, true);
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    } finally {
+      document.removeEventListener('copy', onCopy, true);
+      if (wrap && wrap.parentNode) wrap.parentNode.removeChild(wrap);
+      if (sel) {
+        try {
+          sel.removeAllRanges();
+          for (var j = 0; j < savedRanges.length; j++) sel.addRange(savedRanges[j]);
+        } catch (e2) {}
+      }
+    }
+    if (ok) {
+      showToast(tip || '表格已复制');
+    } else {
+      fallbackCopy(tsv, tip, onFail);
+    }
+  }
+
+  function copyRichTable(tsv, html, tip, onFail) {
+    if (navigator.clipboard && navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+      try {
+        var item = new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([tsv], { type: 'text/plain' })
+        });
+        navigator.clipboard.write([item]).then(function () {
+          showToast(tip);
+        }, function () {
+          fallbackCopyRich(tsv, html, tip, onFail);
+        });
+        return;
+      } catch (e) {
+        fallbackCopyRich(tsv, html, tip, onFail);
+        return;
+      }
+    }
+    fallbackCopyRich(tsv, html, tip, onFail);
   }
 
   function fallbackCopy(text, tip, onFail) {
@@ -656,6 +782,10 @@
     renderDetailTable: renderDetailTable,
     renderRawDataTable: renderRawDataTable,
     copyTableAsTSV: copyTableAsTSV,
+    copyText: copyText,
+    copyRichTable: copyRichTable,
+    buildBriefTSV: buildBriefTSV,
+    buildBriefHTML: buildBriefHTML,
     tableToTSV: tableToTSV,
     tableToTSVWithSkip: tableToTSVWithSkip,
     showToast: showToast
